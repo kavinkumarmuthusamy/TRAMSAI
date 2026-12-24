@@ -1,0 +1,136 @@
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+
+class AiToolDefinition(BaseModel):
+    name: str
+    description: str
+    is_write: bool = False
+    is_destructive: bool = False
+    menu_key: str
+    required_action: str
+    parameters_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class AiHistoryTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., max_length=4000)
+
+
+class AiToolCall(BaseModel):
+    call_id: str
+    tool_name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class AiToolExecutionOutput(BaseModel):
+    call_id: str
+    tool_name: str
+    succeeded: bool = True
+    output_json: str = "{}"
+
+
+class AiClarificationOption(BaseModel):
+    label: str
+    value: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AiRagCitation(BaseModel):
+    source_file: str
+    section: str
+    snippet: str
+    score: float = 0.0
+
+
+class AiUsageMetrics(BaseModel):
+    provider_key: str
+    model_name: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    latency_ms: int = 0
+
+
+class AiMediaContext(BaseModel):
+    media_asset_id: int | None = None
+    asset_kind: str = "meter_photo"
+    extracted_summary: str = ""
+    raw_ocr_text: str = ""
+    injection_detected: bool = False
+
+
+class AiApprovedFeedbackHint(BaseModel):
+    prompt_example: str
+    corrected_guidance: str
+
+
+class AiChatTurnRequest(BaseModel):
+    company_name: str = Field(default="Organization", max_length=150)
+    user_display_name: str = Field(default="User", max_length=150)
+    user_roles: list[str] = Field(default_factory=list)
+    message: str = Field(..., min_length=1, max_length=2500)
+    language: str = Field(default="auto", max_length=20)
+    preferred_provider: str | None = Field(default=None, max_length=40)
+    reference_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    permitted_tools: list[AiToolDefinition] = Field(default_factory=list)
+    denied_capabilities: list[str] = Field(default_factory=list)
+    history: list[AiHistoryTurn] = Field(default_factory=list)
+    tool_round_outputs: list[AiToolExecutionOutput] = Field(default_factory=list)
+    media_context: AiMediaContext | None = None
+    approved_feedback_hints: list[AiApprovedFeedbackHint] = Field(default_factory=list)
+    use_rag: bool = True
+
+
+class AiChatTurnResponse(BaseModel):
+    status: Literal["final_answer", "tool_calls", "clarification", "denied"]
+    reply: str = ""
+    detected_language: str = "en"
+    normalized_query_hint: str = ""
+    tool_calls: list[AiToolCall] = Field(default_factory=list)
+    clarification_options: list[AiClarificationOption] = Field(default_factory=list)
+    citations: list[AiRagCitation] = Field(default_factory=list)
+    usage: AiUsageMetrics
+    injection_warning: str | None = None
+
+
+class AiProviderStatusItem(BaseModel):
+    provider_key: str
+    display_name: str
+    model_name: str
+    enabled: bool
+    supports_vision: bool
+    supports_tools: bool
+    reason: str | None = None
+
+
+class AiMeterExtractRequest(BaseModel):
+    preferred_provider: str | None = None
+    expected_kind: str = Field(default="auto", max_length=30)
+    language: str = Field(default="en", max_length=20)
+    vehicle_hint: str | None = Field(default=None, max_length=80)
+    mime_type: str = Field(default="image/jpeg", max_length=60)
+    image_base64: str = Field(..., min_length=16)
+
+
+class AiMeterExtractionResponse(BaseModel):
+    meter_type: Literal["hour_meter", "odometer", "fuel_gauge", "expense_bill", "unknown"] = "unknown"
+    reading_value: float | None = None
+    unit: str | None = None
+    confidence: float = 0.0
+    vehicle_hint: str | None = None
+    bill_amount: float | None = None
+    vendor_name: str | None = None
+    bill_date: str | None = None
+    category_hint: str | None = None
+    detected_text: str = ""
+    warnings: list[str] = Field(default_factory=list)
+    injection_detected: bool = False
+    requires_review: bool = True
+    usage: AiUsageMetrics
+
+
+class AiRagSearchResponse(BaseModel):
+    query: str
+    citations: list[AiRagCitation] = Field(default_factory=list)

@@ -1,0 +1,128 @@
+import json
+from typing import Any
+
+from app.language.normalizer import normalize_user_query
+from app.orchestrator.system_prompt import build_system_prompt
+from app.providers.registry import ProviderRegistry
+from app.rag.store import ApprovedRagStore
+from app.schemas import (
+    AiChatTurnRequest,
+    AiChatTurnResponse,
+    AiClarificationOption,
+)
+from app.security import sanitize_and_detect_injection
+
+
+def _try_parse_clarification(text: str) -> tuple[str, list[AiClarificationOption]] | None:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if len(lines) >= 3:
+            cleaned = "\n".join(lines[1:-1]).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        parsed: Any = json.loads(cleaned[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict) or not parsed.get("clarification"):
+        return None
+    question = str(parsed.get("question") or "Could you clarify which record you mean?").strip()
+    options: list[AiClarificationOption] = []
+    for raw_opt in parsed.get("options") or []:
+        if isinstance(raw_opt, dict) and raw_opt.get("label"):
+            options.append(
+                AiClarificationOption(
+                    label=str(raw_opt["label"]),
+                    value=str(raw_opt.get("value") or raw_opt["label"]),
+                    metadata=raw_opt.get("metadata") if isinstance(raw_opt.get("metadata"), dict) else {},
+                )
+            )
+    return question, options
+
+
+async def run_chat_turn(
+    req: AiChatTurnRequest,
+    registry: ProviderRegistry,
+    rag_store: ApprovedRagStore,
+) -> AiChatTurnResponse:
+    lang = normalize_user_query(req.message, req.language, req.reference_date)
+
+    # Scan untrusted media context and message for prompt injection signals
+    msg_check = sanitize_and_detect_injection(req.message, max_chars=2500)
+    media_injection = bool(req.media_context and (
+        req.media_context.injection_detected
+        or sanitize_and_detect_injection(req.media_context.raw_ocr_text).injection_detected
+        or sanitize_and_detect_injection(req.media_context.extracted_summary).injection_detected
+    ))
+    injection_warning: str | None = None
+    if msg_check.injection_detected or media_injection:
+        injection_warning = (
+            "Suspicious instruction-like text detected inside uploaded content/message and safely neutralized."
+        )
+
+    citations = rag_store.search(lang.normalized_english_hint, top_k=3) if req.use_rag else []
+    system_prompt = build_system_prompt(req, lang, citations, req.approved_feedback_hints)
+
+    provider = registry.resolve_for_chat(req.preferred_provider)
+    turn_result = await provider.complete_chat_turn(
+        system_prompt=system_prompt,
+        user_message=lang.normalized_english_hint,
+        history=req.history,
+        tools=req.permitted_tools,
+        tool_round_outputs=req.tool_round_outputs,
+    )
+
+    # Enforce strict allowlist: filter out any tool call not explicitly in .NET's permitted_tools
+    permitted_names = {t.name for t in req.permitted_tools}
+    valid_calls = [tc for tc in turn_result.tool_calls if tc.tool_name in permitted_names]
+    rejected_calls = [tc for tc in turn_result.tool_calls if tc.tool_name not in permitted_names]
+
+    if valid_calls:
+        return AiChatTurnResponse(
+            status="tool_calls",
+            reply=turn_result.reply_text,
+            detected_language=lang.detected_language,
+            normalized_query_hint=lang.normalized_english_hint,
+            tool_calls=valid_calls,
+            citations=citations,
+            usage=turn_result.usage,
+            injection_warning=injection_warning,
+        )
+
+    if rejected_calls and not turn_result.reply_text:
+        return AiChatTurnResponse(
+            status="denied",
+            reply="You do not have permission to perform that requested action.",
+            detected_language=lang.detected_language,
+            normalized_query_hint=lang.normalized_english_hint,
+            citations=citations,
+            usage=turn_result.usage,
+            injection_warning=injection_warning,
+        )
+
+    clarification = _try_parse_clarification(turn_result.reply_text)
+    if clarification is not None:
+        question, options = clarification
+        return AiChatTurnResponse(
+            status="clarification",
+            reply=question,
+            detected_language=lang.detected_language,
+            normalized_query_hint=lang.normalized_english_hint,
+            clarification_options=options,
+            citations=citations,
+            usage=turn_result.usage,
+            injection_warning=injection_warning,
+        )
+
+    return AiChatTurnResponse(
+        status="final_answer",
+        reply=turn_result.reply_text or "I could not generate a response for that request.",
+        detected_language=lang.detected_language,
+        normalized_query_hint=lang.normalized_english_hint,
+        citations=citations,
+        usage=turn_result.usage,
+        injection_warning=injection_warning,
+    )
