@@ -61,7 +61,7 @@ class GeminiProvider(AiProviderInterface):
 
     def __init__(self, settings: Settings) -> None:
         self._api_key = settings.gemini_api_key.strip()
-        self._model = settings.gemini_model.strip() or "gemini-2.5-flash"
+        self._model = settings.gemini_model.strip() or "gemini-3.5-flash-lite"
         self._timeout = settings.request_timeout_seconds
 
     @property

@@ -1,0 +1,68 @@
+name: Keep TRAMSAI Awake & Test API
+
+on:
+  schedule:
+    # Render Free sleeps after 15 minutes of inactivity.
+    # Runs every 14 minutes (shifted off :00/:15/:30/:45 to minimize runner queue lag).
+    - cron: '7,21,35,49 * * * *'
+  workflow_dispatch:
+    inputs:
+      probe_provider:
+        description: 'Run a tiny live LLM probe in addition to health check'
+        required: false
+        default: 'false'
+
+jobs:
+  wakeup-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake up TRAMSAI /ping & /health
+        env:
+          TRAMSAI_BASE_URL: ${{ vars.TRAMSAI_URL }}
+        run: |
+          BASE_URL="${TRAMSAI_BASE_URL:-https://tramsai.onrender.com}"
+          BASE_URL="${BASE_URL%/}"
+          echo "Pinging ${BASE_URL}/health ..."
+          HTTP_CODE=$(curl -sS -m 65 -o /tmp/tramsai_health.json -w "%{http_code}" "${BASE_URL}/health" || echo "000")
+          echo "TRAMSAI /health HTTP ${HTTP_CODE}"
+          cat /tmp/tramsai_health.json || true
+          echo ""
+          if [ "$HTTP_CODE" != "200" ]; then
+            exit 1
+          fi
+
+      - name: Test authenticated TRAMSAI /api/v1/warmup (when secret configured)
+        env:
+          TRAMSAI_BASE_URL: ${{ vars.TRAMSAI_URL }}
+          TRAMSAI_INTERNAL_KEY: ${{ secrets.TRAMSAI_INTERNAL_KEY }}
+          PROBE_PROVIDER: ${{ github.event.inputs.probe_provider || 'false' }}
+        run: |
+          if [ -z "${TRAMSAI_INTERNAL_KEY:-}" ]; then
+            echo "TRAMSAI_INTERNAL_KEY secret not set; skipping authenticated /api/v1/warmup probe."
+            exit 0
+          fi
+          BASE_URL="${TRAMSAI_BASE_URL:-https://tramsai.onrender.com}"
+          BASE_URL="${BASE_URL%/}"
+          HTTP_CODE=$(curl -sS -m 65 -o /tmp/tramsai_warmup.json -w "%{http_code}" \
+            -H "X-Internal-Service-Token: ${TRAMSAI_INTERNAL_KEY}" \
+            "${BASE_URL}/api/v1/warmup?probe_provider=${PROBE_PROVIDER}" || echo "000")
+          echo "TRAMSAI /api/v1/warmup HTTP ${HTTP_CODE}"
+          cat /tmp/tramsai_warmup.json || true
+          echo ""
+          if [ "$HTTP_CODE" != "200" ]; then
+            exit 1
+          fi
+
+      - name: Ping TRAMSAPI /api/health?wakeAi=true (keeps .NET API + AI connection warm)
+        env:
+          TRAMSAPI_HEALTH_URL: ${{ vars.TRAMSAPI_HEALTH_URL }}
+        run: |
+          API_HEALTH="${TRAMSAPI_HEALTH_URL:-https://tramsapi.runasp.net/api/health?wakeAi=true}"
+          echo "Pinging ${API_HEALTH} ..."
+          HTTP_CODE=$(curl -sS -m 65 -o /tmp/tramsapi_health.json -w "%{http_code}" "${API_HEALTH}" || echo "000")
+          echo "TRAMSAPI /api/health HTTP ${HTTP_CODE}"
+          cat /tmp/tramsapi_health.json || true
+          echo ""
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::warning::TRAMSAPI health returned HTTP ${HTTP_CODE}"
+          fi

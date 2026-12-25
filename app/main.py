@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 
 from app.config import Settings, get_settings
@@ -19,6 +20,7 @@ from app.schemas import (
     AiMeterExtractionResponse,
     AiProviderStatusItem,
     AiRagSearchResponse,
+    AiWarmupResponse,
 )
 from app.security import verify_internal_service_token
 
@@ -49,13 +51,71 @@ def create_app(
     ) -> None:
         await verify_internal_service_token(settings, x_internal_service_token)
 
-    @app.get("/health")
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/ping", methods=["GET", "HEAD"])
+    async def ping() -> dict[str, str]:
+        return {
+            "status": "ok",
+            "service": "TRAMSAI",
+            "timestampUtc": datetime.now(timezone.utc).isoformat(),
+        }
+
+    @app.api_route("/health", methods=["GET", "HEAD"])
     async def health() -> dict[str, object]:
         return {
             "status": "Healthy",
             "ragChunksLoaded": rag_store.chunk_count,
+            "failoverEnabled": settings.allow_provider_failover,
+            "checkedAtUtc": datetime.now(timezone.utc).isoformat(),
             "providers": [p.model_dump() for p in registry.list_statuses()],
         }
+
+    @app.get("/api/v1/warmup", response_model=AiWarmupResponse, dependencies=[Depends(_require_internal_auth)])
+    async def warmup(probe_provider: bool = False, preferred_provider: str | None = None) -> AiWarmupResponse:
+        if rag_store.chunk_count == 0:
+            rag_store.load_directory(settings.resolved_docs_path())
+
+        enabled = [p.provider_key for p in registry.list_statuses() if p.enabled]
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        if not probe_provider:
+            return AiWarmupResponse(
+                status="Ready",
+                rag_chunks_loaded=rag_store.chunk_count,
+                enabled_providers=enabled,
+                failover_enabled=settings.allow_provider_failover,
+                fallback_order=settings.fallback_provider_order,
+                checked_at_utc=now_iso,
+                provider_probe_used=False,
+            )
+
+        try:
+            turn_res, fallback_notice = await registry.complete_chat_with_failover(
+                preferred_provider=preferred_provider or "gemini",
+                allow_failover=True,
+                system_prompt="You are performing a health check. Reply briefly with OK.",
+                user_message="OK",
+                history=[],
+                tools=[],
+                tool_round_outputs=[],
+            )
+            return AiWarmupResponse(
+                status="Ready",
+                rag_chunks_loaded=rag_store.chunk_count,
+                enabled_providers=enabled,
+                failover_enabled=settings.allow_provider_failover,
+                fallback_order=settings.fallback_provider_order,
+                checked_at_utc=now_iso,
+                provider_probe_used=True,
+                active_provider_key=turn_res.usage.provider_key,
+                active_model_name=turn_res.usage.model_name,
+                probe_reply=turn_res.reply_text[:120],
+                fallback_notice=fallback_notice,
+            )
+        except ProviderNotConfiguredError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except ProviderInvocationError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     @app.get("/api/v1/providers", response_model=list[AiProviderStatusItem], dependencies=[Depends(_require_internal_auth)])
     async def list_providers() -> list[AiProviderStatusItem]:

@@ -1,20 +1,31 @@
+from typing import Any
+
 from app.config import Settings
 from app.providers.base import (
     AiProviderInterface,
+    ProviderInvocationError,
     ProviderNotConfiguredError,
+    ProviderTurnResult,
     ProviderUnsupportedCapabilityError,
 )
 from app.providers.claude_provider import ClaudeProvider
 from app.providers.deepseek_provider import DeepSeekProvider
 from app.providers.gemini import GeminiProvider
 from app.providers.openai_provider import OpenAiProvider
-from app.schemas import AiProviderStatusItem
+from app.schemas import (
+    AiHistoryTurn,
+    AiProviderStatusItem,
+    AiToolDefinition,
+    AiToolExecutionOutput,
+    AiUsageMetrics,
+)
 
 
 class ProviderRegistry:
-    """Resolves configured AI providers strictly; never silently redirects data to another provider."""
+    """Resolves configured AI providers and executes explicit opt-in failover across enabled providers."""
 
     def __init__(self, settings: Settings, extra_providers: dict[str, AiProviderInterface] | None = None) -> None:
+        self._settings = settings
         self._providers: dict[str, AiProviderInterface] = {
             "gemini": GeminiProvider(settings),
             "openai": OpenAiProvider(settings),
@@ -47,3 +58,148 @@ class ProviderRegistry:
                 "Please select Gemini, OpenAI, or Claude (data was not redirected automatically)."
             )
         return provider
+
+    def _build_candidates(
+        self,
+        preferred_provider: str | None,
+        *,
+        require_vision: bool,
+        allow_failover: bool | None,
+    ) -> list[AiProviderInterface]:
+        failover_enabled = (
+            self._settings.allow_provider_failover if allow_failover is None else bool(allow_failover)
+        )
+        raw_pref = (preferred_provider or "").strip().lower()
+        primary_key = "gemini" if raw_pref in {"", "auto"} else raw_pref
+
+        primary = self._providers.get(primary_key)
+        if primary is None:
+            raise ProviderNotConfiguredError(f"Unknown AI provider '{primary_key}'.")
+
+        if not primary.is_enabled:
+            # Explicit selection of an unconfigured non-primary provider always stays strict.
+            if not failover_enabled or (raw_pref not in {"", "auto", "gemini"}):
+                raise ProviderNotConfiguredError(
+                    f"{primary.display_name} ({primary.provider_key}) is disabled or not configured. "
+                    "Company data was not sent to any alternative provider."
+                )
+
+        if primary.is_enabled and require_vision and not primary.supports_vision and not failover_enabled:
+            raise ProviderUnsupportedCapabilityError(
+                f"{primary.display_name} does not support image/meter vision extraction. "
+                "Please select Gemini, OpenAI, or Claude (data was not redirected automatically)."
+            )
+
+        candidates: list[AiProviderInterface] = []
+        seen: set[str] = set()
+
+        def _append_if_eligible(prov: AiProviderInterface | None) -> None:
+            if prov is None or prov.provider_key in seen or not prov.is_enabled:
+                return
+            if require_vision and not prov.supports_vision:
+                return
+            seen.add(prov.provider_key)
+            candidates.append(prov)
+
+        _append_if_eligible(primary)
+
+        if failover_enabled:
+            order = [
+                p.strip().lower()
+                for p in (self._settings.fallback_provider_order or "openai,claude,deepseek").split(",")
+                if p.strip()
+            ]
+            # Always include all enabled defaults after explicit order (including gemini if another was primary)
+            for key in [*order, *self._providers.keys()]:
+                _append_if_eligible(self._providers.get(key))
+
+        if not candidates:
+            if require_vision:
+                raise ProviderNotConfiguredError(
+                    "No vision-capable AI provider is enabled (configure GEMINI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY)."
+                )
+            raise ProviderNotConfiguredError(
+                f"{primary.display_name} is disabled and no fallback AI provider is configured."
+            )
+
+        return candidates
+
+    async def complete_chat_with_failover(
+        self,
+        *,
+        preferred_provider: str | None,
+        allow_failover: bool | None,
+        system_prompt: str,
+        user_message: str,
+        history: list[AiHistoryTurn],
+        tools: list[AiToolDefinition],
+        tool_round_outputs: list[AiToolExecutionOutput],
+    ) -> tuple[ProviderTurnResult, str | None]:
+        candidates = self._build_candidates(
+            preferred_provider,
+            require_vision=False,
+            allow_failover=allow_failover,
+        )
+
+        primary = candidates[0]
+        failures: list[str] = []
+
+        for idx, provider in enumerate(candidates):
+            try:
+                result = await provider.complete_chat_turn(
+                    system_prompt=system_prompt,
+                    user_message=user_message,
+                    history=history,
+                    tools=tools,
+                    tool_round_outputs=tool_round_outputs,
+                )
+                notice: str | None = None
+                if idx > 0 and failures:
+                    notice = (
+                        f"{primary.display_name} failed ({failures[0]}); "
+                        f"answered transparently using {provider.display_name} ({provider.model_name})."
+                    )
+                return result, notice
+            except ProviderInvocationError as exc:
+                failures.append(str(exc)[:140])
+                continue
+
+        raise ProviderInvocationError("All configured AI providers failed: " + " | ".join(failures))
+
+    async def extract_vision_with_failover(
+        self,
+        *,
+        preferred_provider: str | None,
+        allow_failover: bool | None,
+        instruction_prompt: str,
+        mime_type: str,
+        image_base64: str,
+    ) -> tuple[dict[str, Any], AiUsageMetrics, str | None]:
+        candidates = self._build_candidates(
+            preferred_provider,
+            require_vision=True,
+            allow_failover=allow_failover,
+        )
+
+        primary = candidates[0]
+        failures: list[str] = []
+
+        for idx, provider in enumerate(candidates):
+            try:
+                parsed, usage = await provider.extract_meter_json(
+                    instruction_prompt=instruction_prompt,
+                    mime_type=mime_type,
+                    image_base64=image_base64,
+                )
+                notice: str | None = None
+                if idx > 0 and failures:
+                    notice = (
+                        f"{primary.display_name} vision failed ({failures[0]}); "
+                        f"extracted using {provider.display_name} ({provider.model_name})."
+                    )
+                return parsed, usage, notice
+            except ProviderInvocationError as exc:
+                failures.append(str(exc)[:140])
+                continue
+
+        raise ProviderInvocationError("All configured Vision AI providers failed: " + " | ".join(failures))

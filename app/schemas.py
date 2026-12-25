@@ -81,6 +81,7 @@ class AiChatTurnRequest(BaseModel):
     media_context: AiMediaContext | None = None
     approved_feedback_hints: list[AiApprovedFeedbackHint] = Field(default_factory=list)
     use_rag: bool = True
+    allow_failover: bool | None = None
 
 
 class AiChatTurnResponse(BaseModel):
@@ -93,6 +94,7 @@ class AiChatTurnResponse(BaseModel):
     citations: list[AiRagCitation] = Field(default_factory=list)
     usage: AiUsageMetrics
     injection_warning: str | None = None
+    fallback_notice: str | None = None
 
 
 class AiProviderStatusItem(BaseModel):
@@ -112,6 +114,7 @@ class AiMeterExtractRequest(BaseModel):
     vehicle_hint: str | None = Field(default=None, max_length=80)
     mime_type: str = Field(default="image/jpeg", max_length=60)
     image_base64: str = Field(..., min_length=16)
+    allow_failover: bool | None = None
 
 
 class AiMeterExtractionResponse(BaseModel):
@@ -129,6 +132,22 @@ class AiMeterExtractionResponse(BaseModel):
     injection_detected: bool = False
     requires_review: bool = True
     usage: AiUsageMetrics
+    fallback_notice: str | None = None
+
+
+class AiWarmupResponse(BaseModel):
+    status: str = "Ready"
+    rag_chunks_loaded: int = 0
+    enabled_providers: list[str] = Field(default_factory=list)
+    failover_enabled: bool = True
+    fallback_order: str = ""
+    checked_at_utc: str = ""
+    provider_probe_used: bool = False
+    active_provider_key: str | None = None
+    active_model_name: str | None = None
+    probe_reply: str | None = None
+    fallback_notice: str | None = None
+
 
 
 class AiRagSearchResponse(BaseModel):

@@ -63,11 +63,12 @@ async def run_chat_turn(
             "Suspicious instruction-like text detected inside uploaded content/message and safely neutralized."
         )
 
-    citations = rag_store.search(lang.normalized_english_hint, top_k=3) if req.use_rag else []
+    citations = rag_store.search(lang.normalized_english_hint, top_k=4) if req.use_rag else []
     system_prompt = build_system_prompt(req, lang, citations, req.approved_feedback_hints)
 
-    provider = registry.resolve_for_chat(req.preferred_provider)
-    turn_result = await provider.complete_chat_turn(
+    turn_result, fallback_notice = await registry.complete_chat_with_failover(
+        preferred_provider=req.preferred_provider,
+        allow_failover=req.allow_failover,
         system_prompt=system_prompt,
         user_message=lang.normalized_english_hint,
         history=req.history,
@@ -90,6 +91,7 @@ async def run_chat_turn(
             citations=citations,
             usage=turn_result.usage,
             injection_warning=injection_warning,
+            fallback_notice=fallback_notice,
         )
 
     if rejected_calls and not turn_result.reply_text:
@@ -101,6 +103,7 @@ async def run_chat_turn(
             citations=citations,
             usage=turn_result.usage,
             injection_warning=injection_warning,
+            fallback_notice=fallback_notice,
         )
 
     clarification = _try_parse_clarification(turn_result.reply_text)
@@ -115,6 +118,7 @@ async def run_chat_turn(
             citations=citations,
             usage=turn_result.usage,
             injection_warning=injection_warning,
+            fallback_notice=fallback_notice,
         )
 
     return AiChatTurnResponse(
@@ -125,4 +129,5 @@ async def run_chat_turn(
         citations=citations,
         usage=turn_result.usage,
         injection_warning=injection_warning,
+        fallback_notice=fallback_notice,
     )

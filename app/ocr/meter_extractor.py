@@ -58,8 +58,9 @@ async def extract_meter_or_document(
         f"Expected document kind hint from user: {req.expected_kind}. "
         f"Vehicle hint: {req.vehicle_hint or 'none'}. User language: {req.language}."
     )
-    provider = registry.resolve_for_vision(req.preferred_provider)
-    parsed, usage = await provider.extract_meter_json(
+    parsed, usage, fallback_notice = await registry.extract_vision_with_failover(
+        preferred_provider=req.preferred_provider,
+        allow_failover=req.allow_failover,
         instruction_prompt=f"{_METER_VISION_PROMPT}\n\nContext: {context_line}",
         mime_type="image/jpeg" if mime == "image/jpg" else mime,
         image_base64=req.image_base64,
@@ -99,6 +100,9 @@ async def extract_meter_or_document(
     if confidence < 0.7:
         warnings.append("Low extraction confidence — manual review required before saving.")
 
+    if fallback_notice:
+        warnings.append(fallback_notice)
+
     return AiMeterExtractionResponse(
         meter_type=meter_type,  # type: ignore[arg-type]
         reading_value=reading_value,
@@ -114,4 +118,5 @@ async def extract_meter_or_document(
         injection_detected=injection_detected,
         requires_review=True,
         usage=usage,
+        fallback_notice=fallback_notice,
     )

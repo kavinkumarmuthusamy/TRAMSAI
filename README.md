@@ -21,3 +21,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```powershell
 pytest -v
 ```
+
+## Prevent Idle Sleep on Render Free Tier
+
+Render Free Web Services spin down after 15 minutes of inactivity. Use any of these automatic triggers (kept below 15 minutes, e.g., every 14 minutes):
+
+1. **GitHub Actions Cron** ([.github/workflows/keep-ai-awake.yml](.github/workflows/keep-ai-awake.yml)): Automatically runs every 14 minutes (`7,21,35,49 * * * *`) to call `/health` (and `/api/v1/warmup` if `TRAMSAI_INTERNAL_KEY` secret is set) plus `TRAMSAPI /api/health?wakeAi=true`.
+2. **TRAMSAPI Background Worker** (`AiKeepAliveHostedService`): Pings `/health` & `/api/v1/warmup` every `AiSettings:KeepAlive:IntervalMinutes` (default `14` minutes).
+3. **Free External Uptime Monitor** (e.g., cron-job.org / UptimeRobot every 10–14 min): Point a `GET` monitor to `https://tramsai.onrender.com/health` or `HEAD` to `https://tramsai.onrender.com/ping` (zero LLM token cost).

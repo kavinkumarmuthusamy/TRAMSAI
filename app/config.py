@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     tramsai_internal_key: str = Field(default="", alias="TRAMSAI_INTERNAL_KEY")
 
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", alias="GEMINI_MODEL")
 
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
     openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
     deepseek_model: str = Field(default="deepseek-chat", alias="DEEPSEEK_MODEL")
 
+    allow_provider_failover: bool = Field(default=True, alias="ALLOW_PROVIDER_FAILOVER")
+    fallback_provider_order: str = Field(default="openai,claude,deepseek", alias="FALLBACK_PROVIDER_ORDER")
+
     approved_docs_dir: str = Field(default="../TRAMSAPI/Document", alias="APPROVED_DOCS_DIR")
 
     request_timeout_seconds: float = Field(default=25.0, alias="REQUEST_TIMEOUT_SECONDS")
@@ -38,10 +41,12 @@ class Settings(BaseSettings):
 
     def resolved_docs_path(self) -> Path:
         raw = Path(self.approved_docs_dir)
-        if raw.is_absolute():
-            return raw.resolve()
         base = Path(__file__).resolve().parent.parent
-        return (base / raw).resolve()
+        candidate = raw.resolve() if raw.is_absolute() else (base / raw).resolve()
+        if candidate.exists() and candidate.is_dir():
+            return candidate
+        fallback = (base / "docs").resolve()
+        return fallback if fallback.exists() and fallback.is_dir() else candidate
 
 
 @lru_cache(maxsize=1)

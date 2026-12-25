@@ -15,6 +15,7 @@ _APPROVED_FILENAMES: frozenset[str] = frozenset(
         "TRAMS_A_to_Z_Project_Document.md",
         "TRAMS_API_Layer_And_Folder_Structure.md",
         "TRAMS_API_Module_Reference.md",
+        "TRAMS_AI_ENTRY_PLAYBOOK.md",
         "AIDOCUMENT.md",
         "tablestructure.txt",
         "Developerfile.txt",

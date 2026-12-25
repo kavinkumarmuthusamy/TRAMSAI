@@ -144,3 +144,41 @@ def test_ambiguous_clarification_and_meter_injection_guard(tmp_path: Path) -> No
     assert ocr_body["reading_value"] == 1428.5
     assert ocr_body["requires_review"] is True
     assert ocr_body["injection_detected"] is True
+
+
+def test_wakeup_ping_health_and_internal_warmup_probe(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": FakeTestProvider()})
+    client = TestClient(app)
+
+    for path in ("/", "/ping", "/health"):
+        assert client.get(path).status_code == 200
+        assert client.head(path).status_code == 200
+
+    assert client.get("/api/v1/warmup").status_code == 401
+
+    res_no_probe = client.get(
+        "/api/v1/warmup",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+    )
+    assert res_no_probe.status_code == 200
+    body = res_no_probe.json()
+    assert body["status"] == "Ready"
+    assert body["provider_probe_used"] is False
+    assert "gemini" in body["enabled_providers"]
+
+    res_probe = client.get(
+        "/api/v1/warmup?probe_provider=true",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+    )
+    assert res_probe.status_code == 200
+    probe_body = res_probe.json()
+    assert probe_body["provider_probe_used"] is True
+    assert probe_body["active_provider_key"] == "gemini"
+    assert probe_body["probe_reply"]
+
