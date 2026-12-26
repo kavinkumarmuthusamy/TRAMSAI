@@ -28,13 +28,100 @@ _JOB_PROMPT = (
 )
 
 _MAINT_PROMPT = (
-    "To log a vehicle maintenance reading in TRAMS, please provide:\n\n"
-    "1. **Vehicle Number** (e.g., TN36AB8461)\n"
-    "2. **Maintenance Type** *(e.g., Oil Change, Filter Replacement, Service)*\n"
-    "3. **Service Reading** *(km or hours, e.g., 14900)*\n"
-    "4. **Next Due Reading & Provider** *(optional, e.g., next 15500)*\n\n"
+    "To log a vehicle or implement maintenance record in TRAMS, please provide:\n\n"
+    "1. **Vehicle Number or Implement Asset** (e.g., TN36AB8461 or 5 kalappai / IMP-0001)\n"
+    "2. **Maintenance Type** *(e.g., Oil Change, Filter Change, Tyre Service, Full Service)*\n"
+    "3. **Service Reading** *(optional km or hours, e.g., 14900)*\n"
+    "4. **Next Due Reading & Service Center** *(optional, must be >= service reading)*\n\n"
     "Once you share these details, I will show an orange confirmation card to review and save!"
 )
+
+
+def try_job_update(
+    req: AiChatTurnRequest,
+    lang: LanguageAnalysis,
+    words: set[str],
+    veh_plate: str | None,
+    date_args: dict[str, str],
+    permitted: set[str],
+    started: float,
+    tool_resp_fn,
+) -> AiChatTurnResponse | None:
+    if "update_job" not in permitted:
+        return None
+    if words & {"payment", "payments", "expense", "expenses", "salary", "rate", "maintenance"}:
+        return None
+
+    text = req.message or ""
+    job_key_m = re.search(r"\b(JOB-\d+)\b", text, re.IGNORECASE)
+    has_upd_verb = bool(words & {"update", "edit", "change", "maathu", "maathunga", "extend"})
+    has_multi_kw = bool(words & {"day", "days", "naal", "completed", "cancelled", "location", "end", "hours", "reading"})
+    if not ((has_upd_verb and ("job" in words or "jobs" in words or job_key_m)) or (job_key_m and has_multi_kw)):
+        return None
+
+    args: dict[str, object] = {}
+    if job_key_m:
+        args["jobKey"] = job_key_m.group(1).upper()
+
+    without_job = re.sub(r"\bJOB-\d+\b", " ", text, flags=re.IGNORECASE)
+    without_veh = re.sub(re.escape(veh_plate), " ", without_job, flags=re.IGNORECASE) if veh_plate else without_job
+    if veh_plate:
+        args["vehicleNumber"] = veh_plate
+
+    iso_dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", without_veh)
+    if len(iso_dates) >= 2:
+        args["jobStartDate"] = iso_dates[0]
+        args["jobEndDate"] = iso_dates[1]
+    elif len(iso_dates) == 1:
+        if words & {"to", "till", "until", "end", "extend"}:
+            args["jobEndDate"] = iso_dates[0]
+        else:
+            args["jobStartDate"] = iso_dates[0]
+
+    add_days_m = re.search(r"(?:add|extra|more|\+)\s*(\d{1,2})\s*(?:days?|naal)\b", without_veh, re.IGNORECASE)
+    if add_days_m:
+        args["addDays"] = int(add_days_m.group(1))
+    elif not iso_dates:
+        span_days_m = re.search(r"\b(?:to|for)?\s*(\d{1,2})\s*(?:days?|naal)\b", without_veh, re.IGNORECASE)
+        if span_days_m and (words & {"extend", "multiple", "multi", "more", "extra", "day", "days"}):
+            args["addDays"] = int(span_days_m.group(1))
+
+    for st_kw, st_val in (("completed", "Completed"), ("complete", "Completed"), ("in_progress", "In_Progress"), ("scheduled", "Scheduled"), ("cancelled", "Cancelled"), ("cancel", "Cancelled")):
+        if st_kw in words:
+            args["jobStatus"] = st_val
+            break
+
+    start_m = re.search(r"\bstart(?:\s*reading)?\s*[:=-]?\s*(\d+(?:\.\d+)?)\b", without_veh, re.IGNORECASE)
+    end_m = re.search(r"\bend(?:\s*reading)?\s*[:=-]?\s*(\d+(?:\.\d+)?)\b", without_veh, re.IGNORECASE)
+    if start_m:
+        s_v = float(start_m.group(1))
+        args["startReading"] = int(s_v) if s_v.is_integer() else s_v
+    if end_m:
+        e_v = float(end_m.group(1))
+        args["endReading"] = int(e_v) if e_v.is_integer() else e_v
+
+    qty_m = re.search(
+        r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|hr|kilometers?|kms?|km|acres?|trips?|loads?|tons?|bags?|feet|ft)\b",
+        without_veh,
+        re.IGNORECASE,
+    )
+    if qty_m:
+        q = float(qty_m.group(1))
+        args["quantity"] = int(q) if q.is_integer() else q
+        args["unitType"] = next((v for k, v in _UNIT_MAP if k == qty_m.group(2).lower()), "Hours")
+
+    rate_m = re.search(r"\brate(?:\s+per\s+unit)?\s*(?:is|=|:|at)?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b", without_veh, re.IGNORECASE)
+    if rate_m:
+        r_v = float(rate_m.group(1).replace(",", ""))
+        args["ratePerUnit"] = int(r_v) if r_v.is_integer() else r_v
+
+    loc_m = re.search(r"\blocation\s*[:=-]?\s*([A-Za-z0-9\s,.-]{2,80}?)(?=\s+\b(?:date|status|rate|hours?|days?|completed)\b|$)", without_veh, re.IGNORECASE)
+    if loc_m:
+        args["workLocation"] = loc_m.group(1).strip()
+
+    if len(args) > 0:
+        return tool_resp_fn("update_job", args, lang, started)
+    return None
 
 
 def try_job_entry(
@@ -64,20 +151,48 @@ def try_job_entry(
         return None
 
     without_veh = re.sub(re.escape(veh_plate), " ", text, flags=re.IGNORECASE) if veh_plate else text
+    iso_dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", without_veh)
+    without_dates = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", without_veh)
+
+    day_span_m = re.search(r"\b(\d{1,2})\s*(?:days?|naal)\b", without_dates, re.IGNORECASE)
     qty_m = re.search(
-        r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|hr|days?|kilometers?|kms?|km|acres?|trips?|loads?|tons?|bags?|feet|ft)\b",
-        without_veh,
+        r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|hr|kilometers?|kms?|km|acres?|trips?|loads?|tons?|bags?|feet|ft)\b",
+        without_dates,
         re.IGNORECASE,
     )
-    qty = float(qty_m.group(1)) if qty_m else None
-    if qty is not None and qty.is_integer():
-        qty = int(qty)
-    unit_token = qty_m.group(2).lower() if qty_m else ""
-    unit_type = next((v for k, v in _UNIT_MAP if k == unit_token), "Hours")
+    qty: float | int | None = None
+    unit_type = "Hours"
+    num_days: int | None = None
+
+    if qty_m:
+        qty = float(qty_m.group(1))
+        if qty.is_integer():
+            qty = int(qty)
+        unit_type = next((v for k, v in _UNIT_MAP if k == qty_m.group(2).lower()), "Hours")
+        if day_span_m:
+            num_days = int(day_span_m.group(1))
+    elif day_span_m:
+        d_count = int(day_span_m.group(1))
+        unit_type = "Days"
+        if d_count > 1:
+            num_days = d_count
+            qty = 1
+        else:
+            qty = 1
+
+    start_m = re.search(r"\bstart(?:\s*reading)?\s*[:=-]?\s*(\d+(?:\.\d+)?)\b", without_dates, re.IGNORECASE)
+    end_m = re.search(r"\bend(?:\s*reading)?\s*[:=-]?\s*(\d+(?:\.\d+)?)\b", without_dates, re.IGNORECASE)
+    start_val = float(start_m.group(1)) if start_m else None
+    end_val = float(end_m.group(1)) if end_m else None
+    if start_val is not None and start_val.is_integer():
+        start_val = int(start_val)
+    if end_val is not None and end_val.is_integer():
+        end_val = int(end_val)
+    reading_nums = {float(v) for v in (start_val, end_val) if v is not None}
 
     rate_m = re.search(
         r"(?:rate(?:\s+per\s+unit)?\s*(?:is|=|:|at)?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:rs\.?|inr|₹)?\s*rate\b)",
-        without_veh,
+        without_dates,
         re.IGNORECASE,
     )
     rate_val: float | int | None = None
@@ -85,15 +200,20 @@ def try_job_entry(
         raw_r = float((rate_m.group(1) or rate_m.group(2)).replace(",", ""))
         rate_val = int(raw_r) if raw_r.is_integer() else raw_r
     else:
-        all_nums = _extract_non_vehicle_numbers(without_veh)
-        rem = [n for n in all_nums if qty is None or float(n) != float(qty)]
+        all_nums = _extract_non_vehicle_numbers(without_dates)
+        skip_nums = set(reading_nums)
+        if qty is not None:
+            skip_nums.add(float(qty))
+        if num_days is not None:
+            skip_nums.add(float(num_days))
+        rem = [n for n in all_nums if float(n) not in skip_nums]
         if len(rem) == 1 and float(rem[0]) > 0:
             rate_val = rem[0]
 
     cust_clean = re.sub(
-        r"\b(?:add|create|new|book|schedule|rental|job|jobs|order|orders|for|customer|client|with|on|tractor|lorry|truck|jcb|car|vehicle|rate|per|unit|today|tomorrow|yesterday|innaiku|inniku|nethu|ku|la|aa|pannu|panna|podu|podunga)\b",
+        r"\b(?:add|create|new|book|schedule|rental|job|jobs|order|orders|for|customer|client|with|on|from|to|till|until|tractor|lorry|truck|jcb|car|vehicle|rate|per|unit|start|end|reading|today|tomorrow|yesterday|innaiku|inniku|nethu|naal|ku|la|aa|pannu|panna|podu|podunga)\b",
         " ",
-        re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?", " ", without_veh),
+        re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?", " ", without_dates),
         flags=re.IGNORECASE,
     )
     cust_clean = re.sub(
@@ -107,15 +227,24 @@ def try_job_entry(
     cust_name = cust_clean if len(cust_clean) >= 2 else None
 
     if cust_name and veh_plate and qty and float(qty) > 0:
+        start_d = iso_dates[0] if len(iso_dates) >= 1 else date_args.get("fromDate", req.reference_date)
         args: dict[str, object] = {
             "customerName": cust_name,
             "vehicleNumber": veh_plate,
-            "jobStartDate": date_args.get("fromDate", req.reference_date),
+            "jobStartDate": start_d,
             "unitType": unit_type,
             "quantity": qty,
         }
+        if len(iso_dates) >= 2:
+            args["jobEndDate"] = iso_dates[1]
+        elif num_days and num_days > 1:
+            args["numberOfDays"] = num_days
         if rate_val and float(rate_val) > 0:
             args["ratePerUnit"] = rate_val
+        if start_val is not None:
+            args["startReading"] = start_val
+        if end_val is not None:
+            args["endReading"] = end_val
         return tool_resp_fn("create_job", args, lang, started)
 
     return clarification_resp_fn(_JOB_PROMPT, lang, started)
@@ -144,8 +273,11 @@ def try_maintenance_entry(
 
     text = req.message or ""
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
-    has_maint_kw = bool(words & {"maintenance", "oil"} or ("service" in words and ("reading" in words or words & write_triggers)))
-    if not ((has_maint_kw and (words & write_triggers)) or "maintenance reading in trams" in last_assistant):
+    has_maint_kw = bool(
+        words & {"maintenance", "maintance", "maintainance", "maintaince", "oil"}
+        or ("service" in words and bool(words & {"reading", "recode", "record", "log"} | write_triggers))
+    )
+    if not ((has_maint_kw and bool(words & write_triggers)) or "maintenance record in trams" in last_assistant or "maintenance reading in trams" in last_assistant):
         return None
 
     low = text.lower()
@@ -161,17 +293,34 @@ def try_maintenance_entry(
         svc_val = int(parsed_s) if parsed_s.is_integer() else parsed_s
     elif nums:
         rem = [n for n in nums if next_val is None or float(n) != float(next_val)]
-        svc_val = rem[0] if rem else nums[0]
+        if rem:
+            svc_val = rem[0]
 
-    maint_name = "Oil Change" if "oil" in words else ("Filter Change" if "filter" in words else ("Tyre Service" if words & {"tyre", "tire"} else "Service"))
+    imp_m = re.search(r"\b(IMP-\d+|\d+\s*kalappai|kalappai|rotator|breaker|cultivator|rotavator)\b", text, re.IGNORECASE)
+    imp_name = imp_m.group(1).strip() if (imp_m and not veh_plate) else None
 
-    if veh_plate and svc_val is not None and float(svc_val) >= 0:
+    maint_name = (
+        "Oil Change" if "oil" in words
+        else ("Filter Change" if "filter" in words
+        else ("Tyre Service" if words & {"tyre", "tire"}
+        else ("Full Engine Service" if "full" in words else "Service")))
+    )
+
+    if (veh_plate or imp_name) and (
+        (svc_val is not None and float(svc_val) >= 0)
+        or bool(words & {"oil", "filter", "tyre", "tire", "full"})
+        or ("recode" in words or "record" in words)
+    ):
         args: dict[str, object] = {
-            "vehicleNumber": veh_plate,
             "maintenanceTypeName": maint_name,
             "serviceDate": date_args.get("fromDate", req.reference_date),
-            "serviceReading": svc_val,
         }
+        if veh_plate:
+            args["vehicleNumber"] = veh_plate
+        elif imp_name:
+            args["implementName"] = imp_name
+        if svc_val is not None:
+            args["serviceReading"] = svc_val
         if next_val is not None:
             args["nextServiceReading"] = next_val
         return tool_resp_fn("create_maintenance_reading", args, lang, started)

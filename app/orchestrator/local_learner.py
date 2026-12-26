@@ -335,6 +335,8 @@ _MONEY_KEYS = frozenset({
     "collectedamount", "paidamount", "balanceamount", "pendingamount",
     "earnedamount", "bataallowance", "purchaseprice", "incentive",
     "discount", "totalcollected", "totalpending", "totalrevenue",
+    "totalbilled", "totalpaid", "totalpendingbalance", "pendingbalance",
+    "totalunpaidbalance", "totalpendingreceivables",
     "totalexpense", "netprofit", "totalpayout", "averageamount",
     "salaryamount", "defaultbata", "waitingchargeperhour", "unitrate",
 })
@@ -371,6 +373,8 @@ _TOOL_LABELS = {
     "get_maintenance_records": "Maintenance Records",
     "get_unsettled_crew": "Unsettled Crew Wages",
     "get_reports_summary": "Report Summary",
+    "get_client_details": "Client Details & Statement",
+    "get_ai_training_report": "AI Training & Usage Report",
 }
 
 
@@ -527,6 +531,21 @@ def _format_item_line(index: int, raw_row: dict[str, Any], tool_name: str) -> st
         _with_tenant(details)
         return f"{index}. **{title}**" + (f"\n  - {' | '.join(details)}" if details else "")
 
+    if row.get("PendingBalance") is not None and row.get("CustomerName") is None and row.get("Name") is not None:
+        details = [f"Phone: {row.get('PhoneNo') or '-'}", f"Unpaid Jobs: {row.get('UnpaidJobsCount') or 0}/{row.get('TotalJobs') or 0}", f"Pending: {_fmt_inr(row.get('PendingBalance'))}"]
+        keys = row.get("UnpaidJobKeys")
+        if isinstance(keys, list) and keys:
+            details.append(f"Jobs: {', '.join(str(k) for k in keys)}")
+        _with_tenant(details)
+        return f"{index}. **{row.get('Name')}**\n  - {' | '.join(details)}"
+
+    if row.get("CustomerName") is not None and row.get("PendingBalance") is not None and row.get("JobKey") is None:
+        details = [f"Unpaid Jobs: {row.get('UnpaidJobsCount') or 0}", f"Pending: {_fmt_inr(row.get('PendingBalance'))}"]
+        keys = row.get("UnpaidJobKeys")
+        if isinstance(keys, list) and keys:
+            details.append(", ".join(str(k) for k in keys[:4]))
+        return f"{index}. **{row.get('CustomerName')}**\n  - {' | '.join(details)}"
+
     # 3. VehicleResponseDto
     if row.get("VehicleNumber") is not None and tool_name == "search_vehicles":
         vnum = row.get("VehicleNumber")
@@ -635,6 +654,57 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
         return json.dumps(data, ensure_ascii=False)
 
     ci = _CiRow(data)
+    # Handle Single Client Statement (get_client_details)
+    profile_raw = ci.get("ClientProfile")
+    if isinstance(profile_raw, dict):
+        pr = _CiRow(profile_raw)
+        lines = [f"**Client Details — {pr.get('Name') or 'Client'}**"]
+        contact = []
+        if pr.get("PhoneNo"):
+            contact.append(f"Phone: {pr.get('PhoneNo')}")
+        if pr.get("Email"):
+            contact.append(f"Email: {pr.get('Email')}")
+        if pr.get("Address"):
+            contact.append(f"Address: {pr.get('Address')}")
+        if pr.get("TenantName"):
+            contact.append(f"Org: {pr.get('TenantName')}")
+        if contact:
+            lines.append("- " + " | ".join(contact))
+        lines.append(
+            f"- **Jobs:** {ci.get('TotalJobs') or 0} total | **Unpaid Jobs:** {ci.get('UnpaidJobsCount') or 0}"
+        )
+        lines.append(
+            f"- **Billed:** {_fmt_inr(ci.get('TotalBilled') or 0)} | **Paid:** {_fmt_inr(ci.get('TotalPaid') or 0)} | **Pending Balance:** {_fmt_inr(ci.get('TotalPendingBalance') or 0)}"
+        )
+        unpaid_jobs = ci.get("UnpaidJobs")
+        if isinstance(unpaid_jobs, list) and unpaid_jobs:
+            lines.append("\n**Not-Paid / Unpaid Jobs:**")
+            for idx, j in enumerate(unpaid_jobs[:12], start=1):
+                if isinstance(j, dict):
+                    jr = _CiRow(j)
+                    lines.append(
+                        f"{idx}. **{jr.get('JobKey')}** ({jr.get('JobStartDate')}) — {jr.get('JobStatusLabel') or ''} | Balance: {_fmt_inr(jr.get('BalanceAmount') or 0)} (of {_fmt_inr(jr.get('TotalAmount') or 0)})"
+                    )
+        else:
+            lines.append("\n_No pending unpaid jobs for this client._")
+        return "\n".join(lines)
+
+    # Handle AI Training & Usage Report (get_ai_training_report)
+    if ci.get("ReportType") == "ai_training_report":
+        lines = [
+            f"**AI Training & Usage Report (Last {ci.get('WindowDays') or 30} Days)**",
+            f"- **Total AI Requests:** {ci.get('TotalAiRequests') or 0} (**Zero-Token Local Calls:** {ci.get('ZeroTokenLocalCalls') or 0})",
+            f"- **Approved Training Rules:** {ci.get('ApprovedTrainingRules') or 0} (`[LOCAL_SKILL]`: {ci.get('LocalSkillRecipes') or 0}, `[LOCAL_QA]`: {ci.get('LocalStaticQaRules') or 0}) | **Pending Review:** {ci.get('PendingReviewCount') or 0}",
+            f"- **Cloud Tokens:** {ci.get('TotalTokens') or 0} | **Estimated Cost:** ${float(ci.get('TotalEstimatedCostUsd') or 0):.4f}",
+        ]
+        recent_rules = ci.get("RecentApprovedRules")
+        if isinstance(recent_rules, list) and recent_rules:
+            lines.append("\n**Recent Active Rules:**")
+            for idx, rr in enumerate(recent_rules[:6], start=1):
+                if isinstance(rr, dict):
+                    lines.append(f"{idx}. \"{_CiRow(rr).get('UserPrompt')}\"")
+        return "\n".join(lines)
+
     items = ci.get("Items")
     total_count = ci.get("TotalCount", "Count")
     if isinstance(items, list):
@@ -642,8 +712,9 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
         base_title = "Implementation Masters" if (out.tool_name == "search_implements" and is_master_rows) else _TOOL_LABELS.get(out.tool_name, "Records")
         shown_count = total_count if total_count is not None else len(items)
         if len(items) == 0:
-            return f"No matching {base_title.lower()} found."
-        total_money = ci.get("TotalAmount", "TotalCollected", "TotalPending")
+            msg = ci.get("Message")
+            return str(msg) if msg else f"No matching {base_title.lower()} found."
+        total_money = ci.get("TotalUnpaidBalance", "TotalPendingReceivables", "TotalAmount", "TotalCollected", "TotalPending")
         header = f"**{base_title} ({shown_count})**" + (f" · Total: {_fmt_inr(total_money)}" if total_money is not None else "") + ":"
         lines = [header]
         for idx, row in enumerate(items[:15], start=1):

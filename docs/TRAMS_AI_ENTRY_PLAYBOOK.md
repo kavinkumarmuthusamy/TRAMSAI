@@ -54,18 +54,16 @@ Use this approved training manual for **TRAMS AI** across **Local Learned Cache 
 - **Output**:
   - Vehicle specs + live `CurrentKilometers` reading for reads; Before (`old reading`) -> After (`14850`) preview card for meter updates.
 
-### 4. Rental Job Orders & Status (`search_customers`, `search_jobs`, `get_job_details`, `create_job`, `update_job_status`)
+### 4. Rental Job Orders, Multi-Day Dispatch & Updates (`search_customers`, `search_jobs`, `get_job_details`, `get_client_details`, `create_job`, `update_job`, `update_job_status`)
 - **Sample Inputs**:
-  - Read: `"Murugan jobs list kaattu"` / `"Show JOB-0005 full details"`
-  - Create: `"Murugan customer ku TN56 tractor 4 hours 1200 rate la innaiku job create pannu"`
-  - Status: `"JOB-0005 status Completed pannu"`
+  - Client & Unpaid Jobs: `"Murugan client details"`, `"Murugan unpaid jobs"`, `"Client not paid jobs list"`
+  - Create (Single or Multi-Day): `"Murugan customer ku TN56 tractor 4 hours 1200 rate la innaiku job create pannu"` / `"Create job for Murugan TN56 2026-12-26 to 2026-12-28 5 hours rate 1000"` / `"Create job for Murugan TN56 3 days 8 hours rate 1000"`
+  - Update / Extend Across Days: `"Update JOB-0005 add 2 days"` / `"Extend JOB-0005 to 2026-12-29 end reading 1265 Completed"`
 - **Process**:
-  1. Lookup `search_customers(query="Murugan")`, `search_vehicles(query="TN56")`, and if needed `search_implements` / `search_drivers`.
-  2. If customer/vehicle matches multiple records -> emit Clarification Options.
-  3. Call `create_job(customerName/customerId, vehicleNumber/vehicleId, unitType="Hours", quantity=4, ratePerUnit=1200, jobStartDate=<today>)` or `update_job_status(jobKey="JOB-0005", jobStatus="Completed")`.
-  4. `.NET` checks `jobs:View` / `jobs:Create` / `jobs:Edit` and rate cards before creating preview.
+  1. Lookup `get_client_details` / `search_customers` / `search_jobs(unpaidOnly=true)` for client billing details & unpaid job lists.
+  2. Call `create_job` (supports single day OR multi-day `jobEndDate` / `numberOfDays` up to 31 days) or `update_job` (extends daily logs, updates dates, status, readings, quantity, rate, or location) after validating schedules and permissions (`jobs:Create` / `jobs:Edit`).
 - **Output**:
-  - Job summary (`JOB-XXXX`, client, vehicle, billing calculation `4 x 1200 = ₹4,800`, status) with confirmation card on writes.
+  - Client statement with billed/paid/pending totals & unpaid job list, or Orange Confirmation Card showing all added/updated days and total INR before saving.
 
 ### 5. Customer Payments (`search_job_payments`, `record_job_payment`)
 - **Sample Inputs**:
@@ -92,21 +90,20 @@ Use this approved training manual for **TRAMS AI** across **Local Learned Cache 
 ### 7. Maintenance Service Logs (`search_maintenance_types`, `get_maintenance_records`, `create_maintenance_reading`)
 - **Sample Inputs**:
   - Read: `"TN56 last oil change eppo pannom?"` / `"List service types"`
-  - Write: `"TN56 oil change service innaiku reading 14900 next 15500 log pannu"`
+  - Write (Vehicle or Implement, reading optional): `"TN56 oil change service innaiku reading 14900 next 15500 log pannu"` / `"Maintance recode add TN56 oil change"` / `"5 kalappai maintenance service reading 200 next 500"`
 - **Process**:
-  1. Lookup `search_vehicles("TN56")` and `search_maintenance_types("Oil Change")` (`maintenance:View`).
-  2. Call `create_maintenance_reading(vehicleNumber="TN56", maintenanceTypeName="Oil Change", serviceDate=<today>, serviceReading=14900, nextServiceReading=15500)` (`maintenance:Create`).
+  1. Supports Vehicle OR Implement Asset (`implementName`), accepts optional `serviceReading`, and enforces `nextServiceReading >= serviceReading` when both are provided (`maintenance:Create`).
 - **Output**:
   - Service history table on read; Maintenance Log Preview Card on write.
 
-### 8. Reports & Analytics (`get_reports_summary`)
+### 8. Financial, Outstanding, Operations & AI Training Reports (`get_reports_summary`, `get_ai_training_report`)
 - **Sample Inputs**:
-  - `"Show dashboard summary"`, `"Indha maasam vehicle utilization report epdi irukku?"`, `"Driver payroll summary"`
+  - `"Show dashboard summary"`, `"Financial report"`, `"Client outstanding unpaid report"`, `"Expense report"`, `"Indha maasam vehicle utilization report"`, `"Driver payroll report"`, `"AI training report"`
 - **Process**:
-  1. Checks `reports:View` permission.
-  2. Calls `get_reports_summary(reportType="dashboard" | "financial" | "vehicle_utilization" | "driver_payroll", fromDate, toDate)`.
+  1. Checks `reports:View` (`expenses:View` for expense summary, `jobs:View` for `customer_outstanding`, `ai_usage:View` for AI training/usage metrics).
+  2. Calls `get_reports_summary(reportType="dashboard" | "financial" | "vehicle_utilization" | "driver_payroll" | "customer_outstanding" | "expenses", fromDate, toDate, query)` or `get_ai_training_report(days=30)`.
 - **Output**:
-  - Concise KPI summary and top vehicle/driver highlights cleanly formatted without guessing missing periods.
+  - Concise INR breakdown (`0` cloud tokens via `local_learner`) or AI usage/zero-token training savings summary.
 
 ### 9. Photo Upload OCR: Meter, Fuel Gauge & Expense Bill (`POST /api/ai/meter-readings/analyze` & `/prepare-save`)
 - **Inputs**: Mobile/desktop photo (`image/jpeg`, `image/png`, `image/webp`) of a Tractor Hour Meter, Truck Odometer, Fuel Gauge, or Petrol/Repair Receipt + optional `vehicleHint`.
@@ -132,10 +129,25 @@ Use this approved training manual for **TRAMS AI** across **Local Learned Cache 
 
 ### 11. Rate Card Entry (`search_rate_cards`, `create_rate_card`)
 - **Sample Inputs**:
-  - `"Swaraj Nova (Tractor) Vehicle Number: TN36AB8461 and kalappai Implement Category and hour rate is 1000"`
-  - `"Add rate card"` (prompts for: 1. Vehicle / Model, 2. Implement / Implement Category if applicable, 3. Client / Customer Name or General, 4. Unit Type, 5. Rate per Unit in INR)
+  - `"add the rate card 5 kalappai ( hour -rs 1000)"` (Implement Asset or Category ONLY — no vehicle required; applies to all vehicles using that implement/category!)
+  - `"add rate card kalappai hour 1000, acre 1500, waiting 200"` (Multi-unit rate lines!)
+  - `"Swaraj Nova (Tractor) Vehicle Number: TN36AB8461 and kalappai Implement Category and hour rate is 1000"` (Optional paired Vehicle + Implement)
+  - `"Add rate card"` (Prompts cleanly: ANY 1 of Vehicle Type / Vehicle / Implement Category / Implement Asset is compulsory; Client is optional/General; 1, 2 or more billing rate lines supported)
 - **Process**:
-  1. Checks `rate_cards:Create`. Resolves Vehicle / Vehicle Type (`Swaraj Nova` / `TN36AB8461` / `Tractor`), optional Implement Category or Asset (`kalappai` / `IMP-0001`), optional Customer (or `General`), Unit Type (`Hours`, `Days`, `Kilometers`, `Acre`, `Trip`, `Load`, `Ton`, `Bag`, `Feet`, `Fixed`), and Rate per Unit (`₹1000`).
-  2. Generates the **Orange Confirmation Card** with arranged field rows (`Rate Card Name`, `Vehicle`, `Implement Category`, `Client / Scope`, `Unit Type`, `Rate per Unit`).
+  1. Checks `rate_cards:Create`. Resolves ANY 1 target (`VehicleType`, `Vehicle`, `ImplementationMaster` category like `kalappai`, or `ImplementAsset` like `5 kalappai` / `5KA001`) via explicit args or `targetQuery` across all 4 tables, plus optional Vehicle + Implement pairing and optional Client.
+  2. Builds 1 or more `RateCardItem` unit lines (`unitType`/`ratePerUnit` or `rateItems`) plus optional `waitingChargePerHour` and generates the **Orange Confirmation Card**.
 - **Output**:
   - Saved to `tb_trams_rate_card` and `tb_trams_rate_card_item` in PostgreSQL only after user clicks **Confirm & Save Change** or confirms by voice.
+
+---
+
+### 12. Screen Validation Rules Enforced Before Confirmation Card
+TRAMS AI (`AiWritePreviewService` + local parsers) rejects invalid requests upfront with clear screen-matching messages instead of building broken confirmation cards:
+- **Expenses**: `title` <= 150 chars, `amount` >= ₹0.01, `paymentMode` <= 50 chars, `vendorName` <= 150, `billNumber` <= 100, `description` <= 500; optional `Vehicle` and `Implement Asset` are mutually exclusive.
+- **Maintenance**: `Vehicle` XOR `Implement Asset` (at least one required, never both); `serviceReading >= 0`, `nextServiceReading >= 0`, and **`nextServiceReading >= serviceReading`**.
+- **Vehicle Meter**: `readingValue >= 0`; emits a review warning row when lowering below `CurrentKilometers`.
+- **Jobs & Status**: `EndReading >= StartReading` (>= 0); `Completed` job with `StartReading` requires `EndReading`; `Scheduled` requires `jobStartDate >= today` and blocks same-vehicle same-date double-booking; blocks `Inactive`/`Maintenance` vehicles; enforces mandatory RateCard `MinUnits`; `Cancelled` jobs cannot be modified and jobs with payments or settled crew payouts cannot be cancelled.
+- **Job Payments**: `collectedAmount >= 0`, `discount >= 0`, sum `> 0` and **`<= remaining balance`**; blocked on `Cancelled` or already-settled jobs.
+- **Users / Drivers**: `phoneNo` and `alternatePhoneNo` must match 10-digit Indian mobile (`^[6-9]\d{9}$`, `+91`/leading `0` normalized); explicit `email` must be valid format (`<= 150`); optional Driver `licenseNo` must be 6–50 chars (`[A-Z0-9\s-]`); `experienceYears` must be `0–80`.
+- **Salary Configs & Payouts**: `salaryAmount >= 0.01` (`<= 100` for `Percentage_Of_Job_Amount`); `defaultBata >= 0`; `effectiveTo >= effectiveFrom`; **`isTemporaryOverride = true` requires BOTH a Staff User (`userId`/`crewName`) AND `effectiveTo`**; `settle_crew_payout` validates `amount >= 0.01`, `incentive >= 0`, and pending unsettled `jobCrewId` ownership.
+- **Rate Cards**: ANY 1 of 4 targets (`VehicleType`, `Vehicle`, `ImplementMaster`, `ImplementAsset`), optional Vehicle+Implement pairing, optional Customer (`General` default), `waitingChargePerHour >= 0`, `MinUnits >= 0`, positive `UnitRate`, and no duplicate `(ChargeType, UnitType)` lines.

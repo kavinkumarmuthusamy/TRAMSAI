@@ -5,6 +5,7 @@ from app.language.normalizer import LanguageAnalysis
 from app.orchestrator.inbuilt_ops_parsers import (
     try_expense_update_or_delete,
     try_job_entry,
+    try_job_update,
     try_maintenance_entry,
 )
 from app.orchestrator.local_learner import _extract_non_vehicle_numbers
@@ -183,7 +184,7 @@ def _detect_user_role(text: str) -> str | None:
 
 def _clean_person_name(raw: str) -> str | None:
     cleaned = re.sub(
-        r"\b(?:add|create|new|register|onboard|user|member|client|customer|driver|loader|unloader|loading|unloading|and|load|unload|operator|helper|conductor|owner|with|for|role|name|phone|mobile|number|no|email|mail|address|license|licence|ku|aa|la|da|pa|sir|bro|please|pls|pannu|panna|podu|podunga|kodunga)\b",
+        r"\b(?:add|create|new|register|onboard|user|member|client|customer|driver|loader|unloader|loading|unloading|and|load|unload|operator|helper|conductor|owner|with|for|role|name|phone|mobile|mob|ph|number|no|email|mail|address|license|licence|ku|aa|la|da|pa|sir|bro|please|pls|pannu|panna|podu|podunga|kodunga)\b",
         " ",
         raw,
         flags=re.IGNORECASE,
@@ -216,20 +217,28 @@ def _try_user_entry(
     if not (is_user_write or answering_user_prompt):
         return None
 
-    phone_match = re.search(r"(?:phone|mobile|mob|ph|number|no)?\s*[:=-]?\s*(?:\+?91[\s-]?)?([6-9]\d{9})\b", text, re.IGNORECASE)
-    phone_no = phone_match.group(1) if phone_match else None
+    phone_match = re.search(r"(?:phone|mobile|mob|ph|number|no)?\s*[:=-]?\s*(?:\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5}|[6-9]\d{9})\b", text, re.IGNORECASE)
+    phone_no = re.sub(r"\D", "", phone_match.group(1)) if phone_match else None
+    bad_phone_match = None if phone_no else re.search(r"(?:phone|mobile|mob|ph|number|no)\s*[:=-]?\s*(\d{4,15})\b", text, re.IGNORECASE)
+    raw_phone = phone_no or (bad_phone_match.group(1) if bad_phone_match else None)
     email_match = re.search(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", text)
     email = email_match.group(1) if email_match else None
-    lic_match = re.search(r"\blicen[cs]e(?:\s*(?:no|number))?\s*[:=-]?\s*([A-Z0-9\-]{6,20})\b", text, re.IGNORECASE)
-    license_no = lic_match.group(1) if lic_match else None
+    lic_match = re.search(
+        r"\blicen[cs]e(?:\s*(?:no|number))?\s*[:=-]?\s*([A-Z0-9][A-Z0-9\s-]{4,48}[A-Z0-9])(?=\s+(?:phone|mobile|mob|email|mail|address|expiry)\b|[,;\n]|$)",
+        text,
+        re.IGNORECASE,
+    )
+    license_no = re.sub(r"\s+", " ", lic_match.group(1)).strip() if lic_match else None
 
     stripped = text
-    if phone_no:
-        stripped = stripped.replace(phone_no, " ")
+    if phone_match:
+        stripped = stripped.replace(phone_match.group(0), " ")
+    elif bad_phone_match:
+        stripped = stripped.replace(bad_phone_match.group(0), " ")
     if email:
         stripped = stripped.replace(email, " ")
-    if license_no:
-        stripped = re.sub(r"\blicen[cs]e(?:\s*(?:no|number))?\s*[:=-]?\s*" + re.escape(license_no), " ", stripped, flags=re.IGNORECASE)
+    if lic_match:
+        stripped = stripped.replace(lic_match.group(0), " ")
 
     addr_match = re.search(r"\baddress\s*[:=-]\s*([^\n,;]+)", stripped, re.IGNORECASE)
     address = addr_match.group(1).strip() if addr_match else None
@@ -245,8 +254,8 @@ def _try_user_entry(
         else:
             name = _clean_person_name(stripped)
 
-    if name and phone_no and role:
-        args: dict[str, object] = {"name": name, "roleName": role, "phoneNo": phone_no}
+    if name and raw_phone and role:
+        args: dict[str, object] = {"name": name, "roleName": role, "phoneNo": raw_phone}
         if email:
             args["email"] = email
         if address:
@@ -280,15 +289,20 @@ def _try_salary_entry(
 
     if is_config and "create_salary_config" in permitted:
         role = _detect_user_role(text) or "Driver"
-        bata_m = re.search(r"(?:bata|allowance)\s*(?:is|=|:)?\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*bata\b", low)
+        is_temp_override = bool(words & {"override", "temporary", "temp"})
+        eff_to_m = re.search(r"(?:to|till|until|effective\s*to)\s*(?:date)?\s*[:=-]?\s*(\d{4}-\d{2}-\d{2})\b", low)
+        eff_to = eff_to_m.group(1) if eff_to_m else None
+        text_no_dates = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text)
+        safe_nums = _extract_non_vehicle_numbers(text_no_dates)
+        bata_m = re.search(r"(?:bata|allowance)\s*(?:is|=|:)?\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*bata\b", text_no_dates.lower())
         bata_val = float(bata_m.group(1) or bata_m.group(2)) if bata_m else None
-        remaining_nums = [n for n in nums if bata_val is None or float(n) != bata_val]
-        amt = remaining_nums[0] if remaining_nums else (nums[0] if nums else None)
+        remaining_nums = [n for n in safe_nums if bata_val is None or float(n) != bata_val]
+        amt = remaining_nums[0] if remaining_nums else (safe_nums[0] if safe_nums else None)
 
         crew_clean = re.sub(
-            r"\b(?:set|add|create|configure|salary|wage|wages|config|rule|basis|for|to|with|and|daily|monthly|per|day|hour|km|trip|ton|bag|acre|percent|percentage|fixed|bata|allowance|driver|loader|unloader|operator|helper|conductor|ku|aa|pannu|panna|podu|podunga)\b",
+            r"\b(?:set|add|create|configure|salary|wage|wages|config|rule|basis|for|to|till|until|from|with|and|daily|monthly|per|day|hour|km|trip|ton|bag|acre|percent|percentage|fixed|bata|allowance|temporary|temp|override|effective|driver|loader|unloader|operator|helper|conductor|ku|aa|pannu|panna|podu|podunga)\b",
             " ",
-            re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?%?", " ", text),
+            re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?%?", " ", text_no_dates),
             flags=re.IGNORECASE,
         )
         crew_name = re.sub(r"[:,\-]+", " ", crew_clean)
@@ -301,6 +315,10 @@ def _try_salary_entry(
                 args["crewName"] = crew_name
             if bata_val is not None:
                 args["defaultBata"] = bata_val
+            if is_temp_override:
+                args["isTemporaryOverride"] = True
+            if eff_to:
+                args["effectiveTo"] = eff_to
             return _tool_resp("create_salary_config", args, lang, started)
 
         if words & _WRITE_TRIGGERS or "salary / wage rule" in last_assistant:
@@ -361,15 +379,24 @@ def _try_payment_entry(
         return None
 
     without_job = re.sub(r"\bJOB-\d+\b", " ", text, flags=re.IGNORECASE)
-    pay_nums = _extract_non_vehicle_numbers(without_job)
+    disc_m = re.search(
+        r"\bdiscount\s*(?:is|=|:|of)?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b",
+        without_job,
+        re.IGNORECASE,
+    )
+    disc_val = float(disc_m.group(1).replace(",", "")) if disc_m else None
+    if disc_val is not None and disc_val.is_integer():
+        disc_val = int(disc_val)
+    pay_text = re.sub(re.escape(disc_m.group(0)), " ", without_job) if disc_m else without_job
+    pay_nums = _extract_non_vehicle_numbers(pay_text)
     amt = pay_nums[0] if pay_nums else (nums[0] if nums else None)
     payment_mode = _extract_payment_mode(words)
     settlement = "Fully_Paid" if words & {"full", "fully", "complete", "completed", "settled", "clear"} else "Partially_Paid"
 
     cust_clean = re.sub(
-        r"\b(?:add|create|record|enter|collect|collected|received|vanthuchu|paid|pay|payment|payments|job|full|fully|partially|partial|cash|upi|gpay|phonepe|paytm|bank|transfer|card|cheque|for|from|to|with|client|customer|ku|aa|podu|pannu|panna|podunga|amount|rs|inr)\b",
+        r"\b(?:add|create|record|enter|collect|collected|received|vanthuchu|paid|pay|payment|payments|discount|job|full|fully|partially|partial|cash|upi|gpay|phonepe|paytm|bank|transfer|card|cheque|for|from|to|with|client|customer|ku|aa|podu|pannu|panna|podunga|amount|rs|inr)\b",
         " ",
-        re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?", " ", without_job),
+        re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?", " ", pay_text),
         flags=re.IGNORECASE,
     )
     cust_name = re.sub(r"[:,\-]+", " ", cust_clean)
@@ -382,6 +409,8 @@ def _try_payment_entry(
             "paymentType": payment_mode,
             "settlementStatus": settlement,
         }
+        if disc_val is not None and float(disc_val) > 0:
+            args["discount"] = disc_val
         if job_key_m:
             args["jobKey"] = job_key_m.group(1).upper()
         elif cust_name:
@@ -458,6 +487,7 @@ def try_resolve_inbuilt_writes(
         _try_user_entry(req, lang, words, permitted, started)
         or _try_salary_entry(req, lang, words, nums, permitted, started)
         or _try_payment_entry(req, lang, words, nums, permitted, started)
+        or try_job_update(req, lang, words, None, date_args, permitted, started, _tool_resp)
         or try_job_entry(
             req, lang, words, veh_plate, date_args, permitted, started,
             _WRITE_TRIGGERS, _READ_CONFLICTS, _tool_resp, _clarification_resp,

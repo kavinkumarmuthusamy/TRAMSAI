@@ -745,7 +745,7 @@ def test_rate_card_entry_parses_vehicle_implement_category_and_clarification(tmp
         "parameters_schema": {"type": "object", "properties": {}},
     }
 
-    # 1. Incomplete request asks all 5 details INCLUDING Implement / Implement Category
+    # 1. Incomplete request asks all 4 scopes + optional client + multi-unit lines
     ask_resp = client.post(
         "/api/v1/chat/turn",
         headers={"X-Internal-Service-Token": "unit-test-secret"},
@@ -759,7 +759,7 @@ def test_rate_card_entry_parses_vehicle_implement_category_and_clarification(tmp
     assert ask_resp.status_code == 200
     ask_data = ask_resp.json()
     assert ask_data["status"] == "clarification"
-    assert "Implement / Implement Category" in ask_data["reply"]
+    assert "Implement Category" in ask_data["reply"]
     assert "orange confirmation card" in ask_data["reply"]
 
     # 2. Combined Tractor + Vehicle Number + Implement Category + Hour rate extracts deterministically
@@ -783,6 +783,78 @@ def test_rate_card_entry_parses_vehicle_implement_category_and_clarification(tmp
     assert tc["arguments"]["implementCategory"] == "kalappai"
     assert tc["arguments"]["unitType"] == "Hours"
     assert tc["arguments"]["ratePerUnit"] == 1000
+
+    # 3. Unlabeled Implement Asset ("5 kalappai ( hour -rs 1000)"), inline numbered ("1. Implement Category ..."), multi-line rates, and "vehicle not needed"
+    unlabeled_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "add the rate card  5 kalappai ( hour -rs 1000)",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [create_tool],
+        },
+    )
+    assert unlabeled_resp.status_code == 200
+    u_tc = unlabeled_resp.json()["tool_calls"][0]
+    assert u_tc["tool_name"] == "create_rate_card"
+    assert u_tc["arguments"]["targetQuery"] == "5 kalappai"
+    assert u_tc["arguments"]["unitType"] == "Hours"
+    assert u_tc["arguments"]["ratePerUnit"] == 1000
+
+    inline_num_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "1. Implement Category (5 kalappai) 2.  Unit Type (Hours) 3. Rate per Unit (in INR 1000)",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [create_tool],
+            "history": [{"role": "assistant", "content": ask_data["reply"]}],
+        },
+    )
+    assert inline_num_resp.status_code == 200
+    in_tc = inline_num_resp.json()["tool_calls"][0]
+    assert in_tc["arguments"].get("implementCategory") == "5 kalappai"
+    assert "vehicleNumber" not in in_tc["arguments"]
+    assert in_tc["arguments"]["unitType"] == "Hours"
+    assert in_tc["arguments"]["ratePerUnit"] == 1000
+
+    multi_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "add rate card kalappai hour 1000, acre 1500, waiting 200",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [create_tool],
+        },
+    )
+    assert multi_resp.status_code == 200
+    m_tc = multi_resp.json()["tool_calls"][0]
+    assert m_tc["arguments"]["targetQuery"] == "kalappai"
+    assert len(m_tc["arguments"]["rateItems"]) == 2
+    assert m_tc["arguments"]["waitingChargePerHour"] == 200
+
+    skip_veh_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "vehicle all so not need to enter",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [create_tool],
+            "history": [
+                {"role": "user", "content": "1. Implement Category (5 kalappai) 2.  Unit Type (Hours) 3. Rate per Unit (in INR 1000)"},
+                {"role": "assistant", "content": "No vehicle found matching that text."},
+            ],
+        },
+    )
+    assert skip_veh_resp.status_code == 200
+    sk_tc = skip_veh_resp.json()["tool_calls"][0]
+    assert sk_tc["tool_name"] == "create_rate_card"
+    assert sk_tc["arguments"].get("implementCategory") == "5 kalappai"
+    assert "vehicleNumber" not in sk_tc["arguments"]
     assert cloud_stub.calls == 0
 
 
@@ -895,8 +967,14 @@ def test_audit_fixes_tanglish_mani_ratecard_format_and_local_ops_training(tmp_pa
         _tool("delete_expense", "expenses", action="Delete"),
         _tool("create_job", "jobs"),
         _tool("create_maintenance_reading", "maintenance"),
+        _tool("record_job_payment", "job_payments"),
+        _tool("update_vehicle_meter_reading", "vehicles", action="Edit"),
+        _tool("update_job", "jobs", action="Edit"),
         _tool("search_jobs", "jobs", is_write=False, action="View"),
+        _tool("get_client_details", "jobs", is_write=False, action="View"),
         _tool("search_rate_cards", "rate_cards", is_write=False, action="View"),
+        _tool("get_reports_summary", "reports", is_write=False, action="View"),
+        _tool("get_ai_training_report", "ai_usage", is_write=False, action="View"),
     ]
 
     # 1. Regression: Tanglish 'la' must NOT inject false 'rate', and name 'Mani' must NOT become 'hours'
@@ -979,4 +1057,109 @@ def test_audit_fixes_tanglish_mani_ratecard_format_and_local_ops_training(tmp_pa
     rc_txt = rc_fmt.json()["reply"]
     assert "Implement Category: kalappai" in rc_txt
     assert "Hours: ₹1,000.00" in rc_txt
+
+    # 4. Screen validation-aligned parser coverage (license w/ space, +91 phone, temp salary override, payment discount, job readings, 0 meter)
+    val_cases = (
+        ("Add driver Kumar phone +91 9876543210 license TN01 20200012345", "create_user", "licenseNo", "TN01 20200012345"),
+        ("Set Ravi driver daily wage 900 temporary override till 2026-12-31", "create_salary_config", "effectiveTo", "2026-12-31"),
+        ("JOB-0005 payment 4500 discount 500 UPI", "record_job_payment", "discount", 500),
+        ("Create job for Murugan TN56 4 hours rate 1200 start 1200 end 1204", "create_job", "endReading", 1204),
+        ("TN56 meter update 0", "update_vehicle_meter_reading", "readingValue", 0),
+    )
+    for prompt, exp_tool, check_key, check_val in val_cases:
+        r = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert r.status_code == 200
+        tc = r.json()["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool
+        assert tc["arguments"].get(check_key) == check_val
+
+    # 5. Client Details, Unpaid Jobs, Remaining Reports, Maintance Recode Add, Multi-day Job Create & Job Update
+    ext_cases = (
+        ("Murugan unpaid jobs list", "get_client_details", "customerName", "Murugan"),
+        ("Murugan client details", "get_client_details", "customerName", "Murugan"),
+        ("client not paid list", "get_client_details", "unpaidOnly", True),
+        ("financial report", "get_reports_summary", "reportType", "financial"),
+        ("ai training report", "get_ai_training_report", "days", 30),
+        ("maintance recode add TN56 oil change", "create_maintenance_reading", "vehicleNumber", "TN56"),
+        ("maintance recode add 5 kalappai service reading 200 next 500", "create_maintenance_reading", "implementName", "5 kalappai"),
+        ("Create job for Murugan TN56 3 days 8 hours rate 1000", "create_job", "numberOfDays", 3),
+        ("Update JOB-0005 add 2 days", "update_job", "addDays", 2),
+    )
+    for prompt, exp_tool, check_key, check_val in ext_cases:
+        r = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert r.status_code == 200
+        tc = r.json()["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool
+        assert tc["arguments"].get(check_key) == check_val
+
+    # 6. Local 0-token formatters for Client Statement + Unpaid Jobs and AI Training Report
+    cl_fmt = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "Murugan client details",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": tools,
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "get_client_details",
+                    "succeeded": True,
+                    "output_json": (
+                        '{"ClientProfile":{"UserId":12,"Name":"Murugan","PhoneNo":"9876543210","Address":"Pollachi"},'
+                        '"TotalJobs":2,"UnpaidJobsCount":1,"TotalBilled":10000,"TotalPaid":4000,"TotalPendingBalance":6000,'
+                        '"UnpaidJobs":[{"JobId":5,"JobKey":"JOB-0005","JobStartDate":"2026-12-26","JobStatusLabel":"Completed","TotalAmount":6000,"PaidAmount":0,"BalanceAmount":6000}]}'
+                    ),
+                }
+            ],
+        },
+    )
+    assert cl_fmt.status_code == 200
+    assert "Pollachi" in cl_fmt.json()["reply"]
+    assert "JOB-0005" in cl_fmt.json()["reply"]
+    assert "₹6,000.00" in cl_fmt.json()["reply"]
+
+    tr_fmt = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "ai training report",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": tools,
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "get_ai_training_report",
+                    "succeeded": True,
+                    "output_json": (
+                        '{"ReportType":"ai_training_report","WindowDays":30,"TotalAiRequests":25,'
+                        '"ZeroTokenLocalCalls":18,"TotalTokens":1200,"TotalEstimatedCostUsd":0.0012,'
+                        '"ApprovedTrainingRules":6,"LocalSkillRecipes":4,"LocalStaticQaRules":2,"PendingReviewCount":1}'
+                    ),
+                }
+            ],
+        },
+    )
+    assert tr_fmt.status_code == 200
+    assert "Zero-Token Local Calls:** 18" in tr_fmt.json()["reply"]
     assert cloud_stub.calls == 0

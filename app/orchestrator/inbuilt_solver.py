@@ -3,6 +3,7 @@ import re
 import time
 
 from app.language.normalizer import LanguageAnalysis
+from app.orchestrator.inbuilt_rate_card_parser import try_resolve_rate_card_entry
 from app.orchestrator.inbuilt_write_parsers import try_resolve_inbuilt_writes
 from app.orchestrator.local_learner import (
     _extract_non_vehicle_numbers,
@@ -75,184 +76,6 @@ def _ok_tool(
     )
 
 
-_UNIT_KEYWORDS = (
-    ("hours", "Hours"), ("hour", "Hours"), ("hourly", "Hours"), ("hrs", "Hours"), ("hr", "Hours"),
-    ("kilometers", "Kilometers"), ("kilometer", "Kilometers"), ("kilometres", "Kilometers"), ("kilometre", "Kilometers"), ("kms", "Kilometers"), ("km", "Kilometers"),
-    ("days", "Days"), ("day", "Days"), ("daily", "Days"),
-    ("acres", "Acre"), ("acre", "Acre"),
-    ("trips", "Trip"), ("trip", "Trip"),
-    ("loads", "Load"), ("load", "Load"),
-    ("tons", "Ton"), ("ton", "Ton"), ("tonnes", "Ton"), ("tonne", "Ton"),
-    ("bags", "Bag"), ("bag", "Bag"),
-    ("feet", "Feet"), ("foot", "Feet"), ("ft", "Feet"),
-    ("fixed", "Fixed"),
-)
-_VEHICLE_TYPE_KEYWORDS = ("tractor", "jcb", "backhoe loader", "lorry", "truck", "tipper", "harvester", "car")
-_RATE_CARD_PROMPT = (
-    "To add a new rate card in TRAMS, please provide:\n\n"
-    "1. **Vehicle / Model** (e.g., Swaraj Nova TN36AB8461 or Tractor)\n"
-    "2. **Implement / Implement Category** *(if applicable — e.g., kalappai, Rotator, IMP-0001; skip if none)*\n"
-    "3. **Client / Customer Name** *(if specific to a client, or leave as General)*\n"
-    "4. **Unit Type** *(Hours, Days, Kilometers, Acre, Trip, Load, Ton, Bag, Feet, Fixed)*\n"
-    "5. **Rate per Unit** *(in INR, e.g., 1000)*\n\n"
-    "Once you share these details, I will show an orange confirmation card to review and save!"
-)
-
-
-def _detect_unit_type(words: set[str], text: str) -> str | None:
-    low = (text or "").lower()
-    for token, canonical in _UNIT_KEYWORDS:
-        if token in words or re.search(rf"\b{re.escape(token)}\b", low):
-            return canonical
-    return None
-
-
-def _extract_rate_value(text: str, veh_plate: str | None, fallback_nums: list[float]) -> float | int | None:
-    cleaned = re.sub(re.escape(veh_plate), " ", text or "", flags=re.IGNORECASE) if veh_plate else (text or "")
-    for pat in (
-        r"(?:rate(?:\s+per\s+unit)?|charge|price|amount)\s*(?:is|=|:|-)?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)",
-        r"(?:rs\.?|inr|₹)\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:per|/)?",
-        r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:rs|inr|₹)?\s*(?:per|/)\s*(?:hour|hr|day|km|acre|trip|load|ton|bag|feet)",
-    ):
-        m = re.search(pat, cleaned, re.IGNORECASE)
-        if m:
-            val = float(m.group(1).replace(",", ""))
-            if val > 0:
-                return int(val) if val.is_integer() else val
-    positive = [n for n in fallback_nums if float(n) > 0]
-    return positive[-1] if positive else None
-
-
-def _extract_implement_phrase(text: str, veh_plate: str | None = None) -> str | None:
-    cleaned = re.sub(re.escape(veh_plate), " ", text or "", flags=re.IGNORECASE) if veh_plate else (text or "")
-    patterns = (
-        r"implement\s*(?:category|master|name)?\s*[:=-]\s*([A-Za-z0-9\-]+(?:\s+[A-Za-z0-9\-]+){0,3}?)(?=\s+\b(?:and|for|with|client|customer|unit|hour|hours|day|days|km|acre|trip|rate)\b|[,;\n]|$)",
-        r"([A-Za-z0-9\-]+(?:\s+[A-Za-z0-9\-]+){0,3})\s+implement\s+(?:category|master|type)\b",
-        r"([A-Za-z0-9\-]+(?:\s+[A-Za-z0-9\-]+){0,3})\s+implement\b",
-    )
-    skip_words = {"no", "none", "general", "skip", "and", "or", "the", "a", "an", "for", "with", "category", "master", "asset"}
-    for pat in patterns:
-        m = re.search(pat, cleaned, re.IGNORECASE)
-        if m:
-            raw = m.group(1)
-            seg = re.split(r"(?:\b(?:and|with|for)\b|[,;:])", raw, flags=re.IGNORECASE)[-1]
-            cand = re.sub(r"\s+", " ", seg).strip(" .,-:")
-            if cand and cand.lower() not in skip_words:
-                return cand
-    return None
-
-
-def _try_resolve_rate_card_entry(
-    req: AiChatTurnRequest,
-    lang: LanguageAnalysis,
-    citations: list[AiRagCitation],
-    words: set[str],
-    veh_plate: str | None,
-    nums: list[float],
-    permitted: set[str],
-    started: float,
-) -> AiChatTurnResponse | None:
-    if "create_rate_card" not in permitted:
-        return None
-    if words & {"expense", "diesel", "petrol", "fuel", "toll", "maintenance", "service", "salary", "bata", "payout", "job", "jobs", "payment"}:
-        return None
-
-    text = req.message or ""
-    unit_type = _detect_unit_type(words, text)
-    rate_val = _extract_rate_value(text, veh_plate, nums)
-    impl_phrase = _extract_implement_phrase(text, veh_plate)
-    last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
-    has_structured_answer = bool(re.search(r"(?:^|\n)\s*[1-5][.)]\s*", text)) or bool(
-        unit_type and rate_val and (veh_plate or impl_phrase or "\n" in text or "," in text)
-    )
-    answering_rate_prompt = "rate card" in last_assistant and has_structured_answer
-    is_rate_card_phrase = "rate" in words and "card" in words
-    is_read_query = bool(words & {"list", "show", "view", "get", "search", "find", "display"}) and not (
-        words & {"add", "create", "new", "set", "setup", "save", "insert", "podu", "entry", "make"} or (unit_type and rate_val)
-    )
-    if is_read_query:
-        return None
-
-    is_explicit_rate_spec = bool(
-        "rate" in words
-        and unit_type
-        and rate_val
-        and (veh_plate or impl_phrase or (words & set(_VEHICLE_TYPE_KEYWORDS)) or "implement" in words or "vehicle" in words)
-    )
-    if not (is_rate_card_phrase or is_explicit_rate_spec or answering_rate_prompt):
-        return None
-
-    args: dict[str, object] = {}
-    if veh_plate:
-        args["vehicleNumber"] = veh_plate
-
-    for vt in _VEHICLE_TYPE_KEYWORDS:
-        if re.search(rf"\b{re.escape(vt)}\b", text, re.IGNORECASE):
-            args["vehicleTypeName"] = vt.upper() if vt == "jcb" else vt.title()
-            break
-
-    if impl_phrase:
-        if re.match(r"^[A-Z]{2,5}-?\d+$", impl_phrase, re.IGNORECASE):
-            args["implementName"] = impl_phrase
-        else:
-            args["implementCategory"] = impl_phrase
-
-    if answering_rate_prompt:
-        lines = [re.sub(r"^\s*[1-5][.)]\s*", "", ln).strip() for ln in text.splitlines() if ln.strip()]
-        for idx, ln in enumerate(lines):
-            low = ln.lower()
-            ln_unit = _detect_unit_type(_word_set(ln), ln)
-            ln_plate = _extract_vehicle_plate(ln)
-            ln_nums = _extract_non_vehicle_numbers(ln)
-            if ln_plate:
-                args["vehicleNumber"] = ln_plate
-            elif idx == 0 and "vehicleNumber" not in args and low not in {"none", "skip", "-"}:
-                args["vehicleNumber"] = ln
-            elif ln_unit and not unit_type:
-                unit_type = ln_unit
-            elif idx in (1, 2) and not ln_unit and ln_nums == [] and low not in {"general", "all", "standard", "none", "skip", "-", "na", "n/a"}:
-                if "implement" in low or (len(lines) >= 5 and idx == 1):
-                    args.setdefault("implementCategory", ln)
-                else:
-                    args.setdefault("customerName", ln)
-            if ln_nums and not rate_val:
-                rate_val = ln_nums[-1]
-    else:
-        cust_match = re.search(
-            r"(?:client|customer)(?:\s+name)?\s*[:=-]\s*([A-Za-z0-9 ._-]{2,40})|\bfor\s+(?:client|customer)\s+([A-Za-z0-9 ._-]{2,40})",
-            text,
-            re.IGNORECASE,
-        )
-        if cust_match:
-            cust = (cust_match.group(1) or cust_match.group(2) or "").strip()
-            if cust and cust.lower() not in {"general", "all", "standard", "none"}:
-                args["customerName"] = cust
-
-    has_target = any(k in args for k in ("vehicleNumber", "vehicleTypeName", "implementCategory", "implementName"))
-    if has_target and unit_type and rate_val:
-        args["unitType"] = unit_type
-        args["ratePerUnit"] = rate_val
-        return _ok_tool("create_rate_card", args, lang, citations, started)
-
-    elapsed = max(1, int((time.perf_counter() - started) * 1000))
-    return AiChatTurnResponse(
-        status="clarification",
-        reply=_RATE_CARD_PROMPT,
-        detected_language=lang.detected_language,
-        normalized_query_hint=lang.normalized_english_hint,
-        citations=[],
-        usage=AiUsageMetrics(
-            provider_key="local-inbuilt",
-            model_name="trams-inbuilt-nlp",
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
-            estimated_cost_usd=0.0,
-            latency_ms=elapsed,
-        ),
-    )
-
-
 def try_resolve_inbuilt(
     req: AiChatTurnRequest,
     lang: LanguageAnalysis,
@@ -275,8 +98,8 @@ def try_resolve_inbuilt(
     nums = _extract_non_vehicle_numbers(req.message)
     date_args = _resolve_date_range(lang, req.reference_date, words)
 
-    # 0. Rate Card creation (single-line, Tractor+Implement, or numbered answers) before _WRITE_EXCLUDES
-    rate_card_res = _try_resolve_rate_card_entry(req, lang, citations, words, veh_plate, nums, permitted, started)
+    # 0. Rate Card creation (4 scopes, multi-line rates, inline numbered answers, or multi-turn) before _WRITE_EXCLUDES
+    rate_card_res = try_resolve_rate_card_entry(req, lang, citations, words, permitted, started)
     if rate_card_res is not None:
         return rate_card_res
 
@@ -287,7 +110,7 @@ def try_resolve_inbuilt(
         and not (words & {"maintenance", "oil", "service", "delete", "remove"})
         and veh_plate
         and len(nums) == 1
-        and float(nums[0]) > 0
+        and float(nums[0]) >= 0
         and "update_vehicle_meter_reading" in permitted
     ):
         return _ok_tool(
@@ -396,8 +219,13 @@ def try_resolve_inbuilt(
         if words & {"error"} and words & {"log", "logs"}:
             return _ok_tool("search_system_logs", {"logType": "error_logs"}, lang, citations, started)
 
-    # 3c. Expense search / summary
+    # 3c. Expense search / summary / report
     if words & {"expense", "expenses", "selavu", "kharch", "kharcha"}:
+        if "report" in words and "get_reports_summary" in permitted:
+            args = {"reportType": "expenses", **date_args}
+            if veh_plate:
+                args["query"] = veh_plate
+            return _ok_tool("get_reports_summary", args, lang, citations, started)
         if words & {"summary", "breakdown"} and "get_expense_summary" in permitted:
             args = dict(date_args)
             if veh_plate:
@@ -423,7 +251,10 @@ def try_resolve_inbuilt(
             return _ok_tool("search_drivers", {}, lang, citations, started)
 
     # 5. Vehicle / Implement lookup
-    if (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "jcb", "fleet"}) and not (words & {"job", "jobs", "maintenance", "service"}):
+    if (
+        (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "jcb", "fleet"})
+        and not (words & {"job", "jobs", "maintenance", "service", "skip", "not"})
+    ):
         if "search_vehicles" in permitted and (
             veh_plate
             or words & {"list", "show", "search", "find", "status", "km", "hours", "detail", "details", "registered", "all", "current", "check", "available", "what", "my"}
@@ -435,7 +266,36 @@ def try_resolve_inbuilt(
             return _ok_tool("search_implements", {"kind": "masters"}, lang, citations, started)
         return _ok_tool("search_implements", {}, lang, citations, started)
 
-    # 6. Rental Jobs lookup
+    # 6. Client Details, Client Unpaid / Not-Paid Jobs & Rental Jobs lookup
+    has_unpaid_intent = bool(words & {"unpaid", "due", "outstanding", "bakki"} or ("not" in words and "paid" in words))
+    has_client_kw = bool(words & {"client", "clients", "customer", "customers"})
+    if (has_client_kw or (has_unpaid_intent and words & {"job", "jobs", "list", "show", "get", "detail", "details", "balance", "against"})) and not (
+        words & {"salary", "wage", "wages", "bata", "driver", "drivers", "crew", "report", "reports"}
+    ):
+        cleaned_cust = re.sub(
+            r"\b(?:particular|specific|client|clients|customer|customers|against|for|of|the|job|jobs|detail|details|info|profile|statement|not|paid|payed|unpaid|pending|balance|due|outstanding|list|show|get|all|check|find|what|is|are|kaattu|sollu|bakki)\b",
+            " ",
+            req.message or "",
+            flags=re.IGNORECASE,
+        )
+        cleaned_cust = re.sub(r"[:,\-?]+", " ", cleaned_cust)
+        cleaned_cust = re.sub(r"\s+", " ", cleaned_cust).strip()
+        cust_q = cleaned_cust if len(cleaned_cust) >= 2 else ""
+
+        if "get_client_details" in permitted and (has_client_kw or cust_q):
+            c_args: dict[str, object] = {}
+            if cust_q:
+                c_args["customerName"] = cust_q
+            if has_unpaid_intent:
+                c_args["unpaidOnly"] = True
+            return _ok_tool("get_client_details", c_args, lang, citations, started)
+
+        if has_unpaid_intent and "search_jobs" in permitted:
+            j_args: dict[str, object] = {"unpaidOnly": True}
+            if cust_q:
+                j_args["customerName"] = cust_q
+            return _ok_tool("search_jobs", j_args, lang, citations, started)
+
     if words & {"job", "jobs"} and not (words & {"payment", "payments"}) and "search_jobs" in permitted:
         args = dict(date_args)
         if veh_plate:
@@ -443,20 +303,28 @@ def try_resolve_inbuilt(
         return _ok_tool("search_jobs", args, lang, citations, started)
 
     # 7. Maintenance records
-    if words & {"maintenance", "service"} and words & {"history", "records", "list", "last", "due", "check"}:
+    if words & {"maintenance", "maintance", "service"} and words & {"history", "records", "list", "last", "due", "check"}:
         if "get_maintenance_records" in permitted:
             args = dict(date_args)
             if veh_plate:
                 args["query"] = veh_plate
             return _ok_tool("get_maintenance_records", args, lang, citations, started)
 
-    # 8. Dashboard / Reports summary
+    # 8. Dashboard, Financial, Client Receivables, Expenses & AI Training Reports
+    if words & {"training", "learned", "feedback", "skill", "skills"} and words & {"report", "reports", "summary", "stats", "status", "list"} and "get_ai_training_report" in permitted:
+        return _ok_tool("get_ai_training_report", {"days": 30}, lang, citations, started)
     if "dashboard" in words and words & {"summary", "report", "metrics", "overview", "kpi"} and "get_reports_summary" in permitted:
         return _ok_tool("get_reports_summary", {"reportType": "dashboard"}, lang, citations, started)
+    if "financial" in words and words & {"report", "reports", "summary"} and "get_reports_summary" in permitted:
+        return _ok_tool("get_reports_summary", {"reportType": "financial", **date_args}, lang, citations, started)
+    if words & {"outstanding", "receivable", "receivables", "unpaid"} and words & {"report", "reports", "summary"} and "get_reports_summary" in permitted:
+        return _ok_tool("get_reports_summary", {"reportType": "customer_outstanding", **date_args}, lang, citations, started)
+    if words & {"expense", "expenses"} and words & {"report", "reports"} and "get_reports_summary" in permitted:
+        return _ok_tool("get_reports_summary", {"reportType": "expenses", **date_args}, lang, citations, started)
     if "payroll" in words and "report" in words and "get_reports_summary" in permitted:
-        return _ok_tool("get_reports_summary", {"reportType": "driver_payroll"}, lang, citations, started)
+        return _ok_tool("get_reports_summary", {"reportType": "driver_payroll", **date_args}, lang, citations, started)
     if "utilization" in words and "report" in words and "get_reports_summary" in permitted:
-        return _ok_tool("get_reports_summary", {"reportType": "vehicle_utilization"}, lang, citations, started)
+        return _ok_tool("get_reports_summary", {"reportType": "vehicle_utilization", **date_args}, lang, citations, started)
 
     # 9. Non-DB approved RAG How-To FAQ answer (zero cloud tokens)
     if (

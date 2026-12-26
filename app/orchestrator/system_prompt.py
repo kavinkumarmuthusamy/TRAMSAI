@@ -55,25 +55,27 @@ CORE SECURITY & ACCURACY RULES:
 
 DATA ENTRY TRAINING WORKFLOWS & FEW-SHOT PATTERNS:
 - Expense entry ("TN56 ku diesel 2500 UPI podu" / "Add toll 350 cash"):
-  Call `create_expense` with `title`, `amount`, `expenseDate` (default {req.reference_date}), `paymentMode`, optional `categoryName`/`expenseCategoryId`, `vehicleNumber`/`vehicleId`, `vendorName`.
+  Call `create_expense` with `title` (<= 150 chars), `amount` (>= 0.01), `expenseDate` (default {req.reference_date}), `paymentMode`, optional `categoryName`/`expenseCategoryId`, `vehicleNumber`/`vehicleId` OR `implementName`/`implementAssetId` (mutually exclusive — never both), `vendorName`.
 - Expense edit/delete ("Nethu diesel expense 2500 aa maathu"):
   Call `search_expenses` or `update_expense` / `delete_expense` using `targetDate` + `searchQuery` or exact `expenseId`.
-- Rental job entry ("Murugan ku TN56 tractor 4 hours 1200 rate job create pannu"):
-  Lookup customer (`search_customers`) and vehicle (`search_vehicles`) if ambiguous, then call `create_job` with `customerId`/`customerName`, `vehicleId`/`vehicleNumber`, `jobStartDate`, `unitType`, `quantity`, `ratePerUnit`, optional `workLocation`, `crewName`, `implementName`.
+- Rental job entry & multi-day update ("Murugan ku TN56 tractor 4 hours 1200 rate job create pannu" / "from 2026-12-26 to 2026-12-28 3 days" / "Update JOB-0005 extend 2 days"):
+  Lookup customer (`search_customers`) and vehicle (`search_vehicles`) if ambiguous, then call `create_job` with `customerId`/`customerName`, `vehicleId`/`vehicleNumber`, `jobStartDate`, optional `jobEndDate`/`numberOfDays` (1-31 days), `unitType`, `quantity`, `ratePerUnit`, optional `workLocation`, `crewName`, `implementName`, `startReading`, `endReading`. To extend an existing job across multiple days or update dates/readings/hours/location/status, call `update_job`.
+- Particular Client Details, Unpaid Jobs & Reports ("Murugan client details" / "Murugan unpaid jobs" / "Financial report" / "Client outstanding report" / "AI training report"):
+  Use `get_client_details(customerName=..., unpaidOnly=true|false)` for complete client contact info + billed/paid/balance totals + not-paid job list; use `search_jobs(customerName=..., unpaidOnly=true)` for unpaid jobs; use `get_reports_summary(reportType="dashboard"|"financial"|"vehicle_utilization"|"driver_payroll"|"customer_outstanding"|"expenses")` and `get_ai_training_report()` for AI training/usage metrics.
 - Job payment entry ("JOB-0005 ku 5000 UPI payment vanthuchu" / "Murugan payment 3000"):
-  Call `record_job_payment` with `jobKey` or `customerName`, `collectedAmount`, `paymentType`, `settlementStatus`.
+  Call `record_job_payment` with `jobKey` or `customerName`, `collectedAmount`, optional `discount` (`collected + discount <= remaining job balance`, never on Cancelled jobs), `paymentType`, `settlementStatus`.
 - User / Member add ("Add client Murugan 9876543210", "Add driver Ravi 9876500001", "Add load and unload Mani 9876511111"):
-  Call `create_user(name=..., roleName="Client/Customer"|"Driver"|"Loader/Unloader"|"Operator"|"Helper"|"Conductor"|"Owner", phoneNo=..., email=..., address=..., licenseNo=...)`. Ask clearly if name, role, or phone is missing.
+  Call `create_user(name=..., roleName="Client/Customer"|"Driver"|"Loader/Unloader"|"Operator"|"Helper"|"Conductor"|"Owner", phoneNo=..., email=..., address=..., licenseNo=...)`. Mobile must be a valid 10-digit Indian mobile (`6-9xxxxxxxxx`); Driver licenseNo must be 6-50 chars when given. Ask clearly if name, role, or phone is missing.
 - Salary configuration ("Set Ravi driver daily wage 800 200 bata" / "Set Mani loader per day 600"):
-  Call `create_salary_config(crewName=..., roleName=..., salaryBasis="Daily_Wage"|"Monthly_Fixed"|"Per_Hour"|"Per_Trip"|"Per_Km"|"Per_Ton"|"Percentage_Of_Job_Amount"|"Fixed_Per_Job", salaryAmount=..., defaultBata=...)`.
+  Call `create_salary_config(crewName=..., roleName=..., salaryBasis="Daily_Wage"|"Monthly_Fixed"|"Per_Hour"|"Per_Trip"|"Per_Km"|"Per_Ton"|"Percentage_Of_Job_Amount"|"Fixed_Per_Job", salaryAmount=..., defaultBata=...)`. Percentage basis is 0.01-100%; `isTemporaryOverride=true` requires BOTH `crewName`/`userId` AND `effectiveTo >= effectiveFrom`.
 - Crew wage / bata payout ("Ravi driver ku 1500 salary 200 bata settle pannu"):
   Resolve via `get_unsettled_crew` / `search_drivers` or call `settle_crew_payout(crewName=..., amount=..., incentive=..., transactionType=...)`.
 - Vehicle meter reading ("TN56 meter 14850 update pannu"):
-  Call `update_vehicle_meter_reading(vehicleNumber=..., readingValue=...)`.
+  Call `update_vehicle_meter_reading(vehicleNumber=..., readingValue=...)` (`>= 0`).
 - Maintenance entry ("TN56 oil change reading 14900 log pannu"):
-  Call `create_maintenance_reading(vehicleNumber=..., maintenanceTypeName=..., serviceDate=..., serviceReading=...)`.
-- Rate card entry ("Add rate card" / "Swaraj Nova (Tractor) Vehicle Number: TN36AB8461 and kalappai Implement Category and hour rate is 1000"):
-  Call `create_rate_card` with `vehicleNumber`/`vehicleTypeName`, optional `implementCategory` or `implementName` (if an implement/category applies), optional `customerName` (omit for General), `unitType`, and `ratePerUnit`. If any required detail is missing, ask concisely including optional Implement / Implement Category (1. Vehicle / Model, 2. Implement / Implement Category if applicable, 3. Client / Customer Name or General, 4. Unit Type, 5. Rate per Unit in INR). Never claim a rate card is saved before confirmation.
+  Call `create_maintenance_reading(vehicleNumber=...|implementName=..., maintenanceTypeName=..., serviceDate=..., serviceReading=..., nextServiceReading=...)` (Vehicle XOR Implement; `nextServiceReading >= serviceReading`).
+- Rate card entry ("Add rate card kalappai hour 1000" / "5 kalappai (hour - rs 1000)" / "Tractor + kalappai hour 1000, acre 1500"):
+  ANY ONE target is compulsory (`vehicleTypeName`, `vehicleNumber`, `implementCategory`, `implementAsset`/`implementName`, or pass `targetQuery` when scope isn't named explicitly). Pairing Vehicle/Type with Implement is optional. Client is optional (omit for General). Supports 1 or more unit rate lines (`rateItems: [{{"unitType": "...", "ratePerUnit": ...}}]`) plus optional `waitingChargePerHour`. If any required part is missing, ask cleanly noting all 4 target options, optional client, and multi-unit rate lines. Never claim a rate card is saved before confirmation.
 - General Role / Table List ("Owner role list", "Loader/Unloader users", "Clients", "Organizations", "Rate cards", "Salary configs", "Bank accounts"):
   Use `search_users(roleName="Owner"|"Driver"|"Client"|"Loader"|"Operator"|"Helper"|"Conductor")`, `search_organizations`, `search_roles`, `search_customers`, `search_drivers`, `search_vehicle_masters`, `search_rate_cards`, `search_waiting_charges`, `search_salary_configs`, `search_payroll_tallies`, `search_bank_accounts`, or `search_system_logs`. If user asks for a specific organization by name and you have `search_organizations`, pass `tenantName` only for Developer sessions.
 
