@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     local_llm_base_url: str = Field(default="http://127.0.0.1:11434", alias="LOCAL_LLM_BASE_URL")
     local_llm_model: str = Field(default="llama3.2", alias="LOCAL_LLM_MODEL")
     enable_local_skill_cache: bool = Field(default=True, alias="ENABLE_LOCAL_SKILL_CACHE")
+    enable_inbuilt_local_ai: bool = Field(default=True, alias="ENABLE_INBUILT_LOCAL_AI")
 
     allow_provider_failover: bool = Field(default=True, alias="ALLOW_PROVIDER_FAILOVER")
     fallback_provider_order: str = Field(default="openai,claude,deepseek", alias="FALLBACK_PROVIDER_ORDER")

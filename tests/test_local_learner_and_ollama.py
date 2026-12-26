@@ -188,6 +188,7 @@ def test_learned_write_skill_updates_slots_and_scope_mismatch_falls_back_to_clou
         _env_file=None,
         TRAMSAI_INTERNAL_KEY="unit-test-secret",
         APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=False,
         ALLOW_MOCK_LLM_FOR_TESTS=True,
     )
     app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
@@ -410,3 +411,110 @@ async def test_empty_response_auto_fails_over_to_other_ai_provider() -> None:
     assert notice is not None and "OpenAI" in notice
     assert empty_gemini.calls == 1
     assert helper_openai.calls == 1
+
+
+def test_inbuilt_local_ai_works_on_hosted_render_with_zero_ollama_and_zero_tokens(tmp_path: Path) -> None:
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        LOCAL_LLM_ENABLED=False,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    # 1. Cold start on Render (no learned hints yet!): "Nethu vehicle expense evlo?" uses local-inbuilt (0 cloud tokens)
+    r1 = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "Nethu vehicle expense evlo?",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [_make_expense_search_tool()],
+        },
+    )
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["status"] == "tool_calls"
+    assert b1["usage"]["provider_key"] == "local-inbuilt"
+    assert b1["usage"]["total_tokens"] == 0
+    assert b1["tool_calls"][0]["arguments"]["fromDate"] == "2026-12-25"
+    assert cloud_stub.calls == 0
+
+    # 2. Hop 1 pinned to local-inbuilt formats live DB output cleanly at 0 cloud tokens
+    r1_hop1 = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "Nethu vehicle expense evlo?",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [_make_expense_search_tool()],
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "search_expenses",
+                    "succeeded": True,
+                    "output_json": '{"count": 1, "totalAmount": 2500, "items": [{"title": "Diesel", "amount": 2500}]}',
+                }
+            ],
+        },
+    )
+    assert r1_hop1.status_code == 200
+    assert r1_hop1.json()["usage"]["provider_key"] == "local-inbuilt"
+    assert r1_hop1.json()["usage"]["total_tokens"] == 0
+    assert "2,500.00" in r1_hop1.json()["reply"]
+    assert cloud_stub.calls == 0
+
+    # 3. Week scope builds exact 7-day range
+    r_week = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "Indha week vehicle expense evlo?",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [_make_expense_search_tool()],
+        },
+    )
+    assert r_week.status_code == 200
+    assert r_week.json()["tool_calls"][0]["arguments"]["fromDate"] == "2026-12-20"
+    assert r_week.json()["tool_calls"][0]["arguments"]["toDate"] == "2026-12-26"
+
+    # 4. In-built create_expense extracts plate + amount + UPI (still goes to .NET preview card!)
+    r_create = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "TN56 ku diesel 2500 UPI podu",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [_make_create_expense_tool()],
+        },
+    )
+    assert r_create.status_code == 200
+    bc = r_create.json()
+    assert bc["usage"]["provider_key"] == "local-inbuilt"
+    assert bc["tool_calls"][0]["tool_name"] == "create_expense"
+    assert bc["tool_calls"][0]["arguments"]["amount"] == 2500
+    assert bc["tool_calls"][0]["arguments"]["vehicleNumber"] == "TN56"
+    assert bc["tool_calls"][0]["arguments"]["paymentMode"] == "UPI"
+    assert cloud_stub.calls == 0
+
+    # 5. Unauthorized user (no create_expense permitted) does not get inbuilt write call
+    r_unauth = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "TN56 ku diesel 2500 UPI podu",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [],
+        },
+    )
+    assert r_unauth.status_code == 200
+    assert r_unauth.json()["tool_calls"] == []

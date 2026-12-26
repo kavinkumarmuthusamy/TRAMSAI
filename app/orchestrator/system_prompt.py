@@ -24,7 +24,7 @@ def build_system_prompt(
 
     feedback_block = "\n".join(
         format_hint_for_system_prompt(h)
-        for h in approved_hints[:20]
+        for h in approved_hints[:15]
     ) or "(None)"
 
     media_block = "(None)"

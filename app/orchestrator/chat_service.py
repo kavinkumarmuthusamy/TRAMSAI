@@ -2,6 +2,7 @@ import json
 from typing import Any
 
 from app.language.normalizer import normalize_user_query
+from app.orchestrator.inbuilt_solver import try_resolve_inbuilt
 from app.orchestrator.local_learner import (
     format_tool_outputs_locally,
     try_resolve_locally,
@@ -70,15 +71,26 @@ async def run_chat_turn(
     citations = rag_store.search(lang.normalized_english_hint, top_k=5) if req.use_rag else []
     settings = getattr(registry, "settings", None)
     local_cache_enabled = getattr(settings, "enable_local_skill_cache", True)
-    bypass_cache = (req.preferred_provider or "").strip().lower().startswith("cloud:")
+    inbuilt_ai_enabled = getattr(settings, "enable_inbuilt_local_ai", True)
+    pref_key = (req.preferred_provider or "").strip().lower()
+    bypass_cache = pref_key.startswith("cloud:")
 
-    if local_cache_enabled and not bypass_cache:
-        if req.tool_round_outputs and (req.preferred_provider or "").strip().lower() == "local-cache":
-            return format_tool_outputs_locally(req, lang, citations)
-        if not req.tool_round_outputs:
-            local_hit = try_resolve_locally(req, lang, citations)
-            if local_hit is not None:
-                return local_hit
+    if req.tool_round_outputs and pref_key in {"local-cache", "local-inbuilt"}:
+        res = format_tool_outputs_locally(req, lang, citations)
+        if pref_key == "local-inbuilt":
+            res.usage.provider_key = "local-inbuilt"
+            res.usage.model_name = "trams-inbuilt-nlp"
+        return res
+
+    if local_cache_enabled and not bypass_cache and not req.tool_round_outputs:
+        local_hit = try_resolve_locally(req, lang, citations)
+        if local_hit is not None:
+            return local_hit
+
+    if inbuilt_ai_enabled and not bypass_cache and not req.tool_round_outputs:
+        inbuilt_hit = try_resolve_inbuilt(req, lang, citations)
+        if inbuilt_hit is not None:
+            return inbuilt_hit
 
     effective_preferred = req.preferred_provider
     if effective_preferred and effective_preferred.strip().lower().startswith("cloud:"):
