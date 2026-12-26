@@ -2,6 +2,10 @@ import json
 from typing import Any
 
 from app.language.normalizer import normalize_user_query
+from app.orchestrator.local_learner import (
+    format_tool_outputs_locally,
+    try_resolve_locally,
+)
 from app.orchestrator.system_prompt import build_system_prompt
 from app.providers.registry import ProviderRegistry
 from app.rag.store import ApprovedRagStore
@@ -63,11 +67,27 @@ async def run_chat_turn(
             "Suspicious instruction-like text detected inside uploaded content/message and safely neutralized."
         )
 
-    citations = rag_store.search(lang.normalized_english_hint, top_k=4) if req.use_rag else []
+    citations = rag_store.search(lang.normalized_english_hint, top_k=5) if req.use_rag else []
+    settings = getattr(registry, "settings", None)
+    local_cache_enabled = getattr(settings, "enable_local_skill_cache", True)
+    bypass_cache = (req.preferred_provider or "").strip().lower().startswith("cloud:")
+
+    if local_cache_enabled and not bypass_cache:
+        if req.tool_round_outputs and (req.preferred_provider or "").strip().lower() == "local-cache":
+            return format_tool_outputs_locally(req, lang, citations)
+        if not req.tool_round_outputs:
+            local_hit = try_resolve_locally(req, lang, citations)
+            if local_hit is not None:
+                return local_hit
+
+    effective_preferred = req.preferred_provider
+    if effective_preferred and effective_preferred.strip().lower().startswith("cloud:"):
+        effective_preferred = effective_preferred.split(":", 1)[1].strip() or None
+
     system_prompt = build_system_prompt(req, lang, citations, req.approved_feedback_hints)
 
     turn_result, fallback_notice = await registry.complete_chat_with_failover(
-        preferred_provider=req.preferred_provider,
+        preferred_provider=effective_preferred,
         allow_failover=req.allow_failover,
         system_prompt=system_prompt,
         user_message=lang.normalized_english_hint,

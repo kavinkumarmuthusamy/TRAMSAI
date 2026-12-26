@@ -1,4 +1,5 @@
 from app.language.normalizer import LanguageAnalysis
+from app.orchestrator.local_learner import format_hint_for_system_prompt
 from app.schemas import AiApprovedFeedbackHint, AiChatTurnRequest, AiRagCitation
 from app.security import wrap_untrusted_text
 
@@ -22,8 +23,8 @@ def build_system_prompt(
     ) or "(No approved documentation matched directly.)"
 
     feedback_block = "\n".join(
-        f"- Example: \"{h.prompt_example}\" -> Verified guidance: {h.corrected_guidance}"
-        for h in approved_hints[:12]
+        format_hint_for_system_prompt(h)
+        for h in approved_hints[:20]
     ) or "(None)"
 
     media_block = "(None)"
@@ -48,6 +49,9 @@ CORE SECURITY & ACCURACY RULES:
      {{"clarification": true, "question": "<your clear question>", "options": [{{"label": "...", "value": "..."}}]}}
    - When the target record/inputs are clear, invoke the allowlisted write tool directly so .NET builds a Confirmation Preview card. NEVER claim an entry is saved until confirmation finishes.
    - If the user asks for an action in DENIED CAPABILITIES ({denied_desc}) or missing from permitted tools, clearly refuse in {lang.reply_language_label} stating you do not have permission — NEVER reveal restricted record details.
+5. MULTI-TOOL HELP & GENERAL QUESTIONS:
+   - If one tool is insufficient, combine multiple permitted READ tools (for example `search_vehicles` + `get_maintenance_records` + `get_reports_summary`) before answering.
+   - If the user asks a general TRAMS how-to question, fleet maintenance advice, GST/billing math, or translation that does NOT ask for private company DB figures, answer helpfully using APPROVED TRAMS DOCUMENTATION EXCERPTS (RAG) and verified general knowledge — never fabricate company records when no tool returned them.
 
 DATA ENTRY TRAINING WORKFLOWS & FEW-SHOT PATTERNS:
 - Expense entry ("TN56 ku diesel 2500 UPI podu" / "Add toll 350 cash"):

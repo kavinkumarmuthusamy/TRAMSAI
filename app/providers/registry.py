@@ -11,6 +11,7 @@ from app.providers.base import (
 from app.providers.claude_provider import ClaudeProvider
 from app.providers.deepseek_provider import DeepSeekProvider
 from app.providers.gemini import GeminiProvider
+from app.providers.ollama_provider import LocalOllamaProvider
 from app.providers.openai_provider import OpenAiProvider
 from app.schemas import (
     AiHistoryTurn,
@@ -25,12 +26,19 @@ class ProviderRegistry:
     """Resolves configured AI providers and executes explicit opt-in failover across enabled providers."""
 
     def __init__(self, settings: Settings, extra_providers: dict[str, AiProviderInterface] | None = None) -> None:
+        self.settings = settings
         self._settings = settings
         self._providers: dict[str, AiProviderInterface] = {
             "gemini": GeminiProvider(settings),
             "openai": OpenAiProvider(settings),
             "claude": ClaudeProvider(settings),
             "deepseek": DeepSeekProvider(settings),
+            "local": LocalOllamaProvider(
+                enabled=settings.local_llm_enabled,
+                base_url=settings.local_llm_base_url,
+                model=settings.local_llm_model,
+                timeout=settings.request_timeout_seconds,
+            ),
         }
         if extra_providers and settings.allow_mock_llm_for_tests:
             self._providers.update(extra_providers)
@@ -70,7 +78,14 @@ class ProviderRegistry:
             self._settings.allow_provider_failover if allow_failover is None else bool(allow_failover)
         )
         raw_pref = (preferred_provider or "").strip().lower()
-        primary_key = "gemini" if raw_pref in {"", "auto"} else raw_pref
+        local_provider = self._providers.get("local")
+        local_eligible = bool(
+            local_provider and local_provider.is_enabled and (not require_vision or local_provider.supports_vision)
+        )
+        if raw_pref in {"", "auto"}:
+            primary_key = "local" if local_eligible else "gemini"
+        else:
+            primary_key = raw_pref
 
         primary = self._providers.get(primary_key)
         if primary is None:
@@ -109,8 +124,16 @@ class ProviderRegistry:
                 for p in (self._settings.fallback_provider_order or "openai,claude,deepseek").split(",")
                 if p.strip()
             ]
-            # Always include all enabled defaults after explicit order (including gemini if another was primary)
-            for key in [*order, *self._providers.keys()]:
+            # Try gemini first when failing over from local/auto, then configured fallback chain
+            fallback_keys = (["gemini"] if primary_key == "local" else []) + [
+                *order,
+                "gemini",
+                "openai",
+                "claude",
+                "deepseek",
+                "local",
+            ]
+            for key in fallback_keys:
                 _append_if_eligible(self._providers.get(key))
 
         if not candidates:
@@ -153,6 +176,8 @@ class ProviderRegistry:
                     tools=tools,
                     tool_round_outputs=tool_round_outputs,
                 )
+                if not result.reply_text.strip() and not result.tool_calls:
+                    raise ProviderInvocationError(f"{provider.display_name} returned an empty response.")
                 notice: str | None = None
                 if idx > 0 and failures:
                     notice = (
