@@ -37,6 +37,8 @@ _SINGLE_NUMERIC_FIELDS = (
     "quantity",
     "ratePerUnit",
     "incentive",
+    "salaryAmount",
+    "defaultBata",
 )
 
 
@@ -195,7 +197,8 @@ def _resolve_recipe_arguments(
 _ENTITY_BOUND_KEYS = {
     "customerId", "customerName", "driverId", "crewName", "expenseId", "jobId",
     "vendorName", "maintenanceTypeId", "maintenanceTypeName", "categoryName",
-    "title", "implementId", "implementName", "jobKey",
+    "title", "implementId", "implementName", "implementCategory", "vehicleTypeName",
+    "jobKey", "name", "roleName", "phoneNo", "email", "licenseNo", "salaryBasis",
 }
 _SAFE_REL_DATE_TOKENS = {
     "today", "yesterday", "tomorrow", "inniku", "innaiku", "indru", "nethu", "netru", "naalai", "kal", "aaj",
@@ -327,6 +330,281 @@ def _fmt_inr(value: Any) -> str:
         return str(value)
 
 
+_MONEY_KEYS = frozenset({
+    "amount", "totalamount", "subtotalamount", "additionalamount",
+    "collectedamount", "paidamount", "balanceamount", "pendingamount",
+    "earnedamount", "bataallowance", "purchaseprice", "incentive",
+    "discount", "totalcollected", "totalpending", "totalrevenue",
+    "totalexpense", "netprofit", "totalpayout", "averageamount",
+    "salaryamount", "defaultbata", "waitingchargeperhour", "unitrate",
+})
+
+_IGNORE_SCALAR_KEYS = frozenset({
+    "pagenumber", "pagesize", "totalpages", "haspreviouspage", "hasnextpage",
+    "tenantid", "createdby", "updatedby", "createdat", "updatedat",
+    "imageurl", "rcbookurl", "insuranceurl", "fitnesscerturl", "permiturl",
+    "billimageurl", "profileimageurl", "logourl", "scope",
+})
+
+_TOOL_LABELS = {
+    "search_organizations": "Organizations",
+    "search_users": "Users & Role Members",
+    "search_roles": "Access Roles",
+    "search_vehicle_masters": "Vehicle Masters",
+    "search_rate_cards": "Rate Cards",
+    "search_waiting_charges": "Waiting Charges",
+    "search_salary_configs": "Salary Configurations",
+    "search_payroll_tallies": "Payroll & Wage Tallies",
+    "search_bank_accounts": "Bank Accounts",
+    "search_system_logs": "System Logs",
+    "search_implements": "Implement Assets",
+    "search_vehicles": "Fleet Vehicles",
+    "search_expenses": "Expenses",
+    "get_expense_summary": "Expense Summary",
+    "search_expense_categories": "Expense Categories",
+    "search_jobs": "Rental Jobs",
+    "get_job_details": "Job Details",
+    "search_job_payments": "Job Payments",
+    "search_drivers": "Drivers",
+    "search_customers": "Clients / Customers",
+    "search_maintenance_types": "Maintenance Types",
+    "get_maintenance_records": "Maintenance Records",
+    "get_unsettled_crew": "Unsettled Crew Wages",
+    "get_reports_summary": "Report Summary",
+}
+
+
+class _CiRow:
+    """Case-insensitive dict accessor supporting both PascalCase (.NET) and camelCase JSON."""
+
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self._raw = raw
+        self._lower = {str(k).lower(): v for k, v in raw.items()}
+
+    def get(self, *names: str) -> Any:
+        for name in names:
+            key = name.lower()
+            if key in self._lower and self._lower[key] is not None and self._lower[key] != "":
+                return self._lower[key]
+        return None
+
+
+def _format_item_line(index: int, raw_row: dict[str, Any], tool_name: str) -> str:
+    row = _CiRow(raw_row)
+    tenant_tag = row.get("TenantName")
+
+    def _with_tenant(details_list: list[str]) -> list[str]:
+        if tenant_tag:
+            details_list.insert(0, f"Org: {tenant_tag}")
+        return details_list
+
+    # 0. Organizations (TenantDto)
+    if row.get("BusinessName") is not None and row.get("TenantCode") is not None:
+        title = f"{row.get('BusinessName')} ({row.get('TenantCode')})"
+        details = []
+        if row.get("CompanyEmail"):
+            details.append(f"Email: {row.get('CompanyEmail')}")
+        if row.get("CompanyPhoneNo"):
+            details.append(f"Phone: {row.get('CompanyPhoneNo')}")
+        if row.get("IsActive") is not None:
+            details.append("Status: Active" if row.get("IsActive") else "Status: Inactive")
+        return f"{index}. **{title}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    # 0b. Users & Roles (UserDto / CustomerDropdownDto / RoleDto)
+    if tool_name == "search_users" or (row.get("PhoneNo") is not None and row.get("Name") is not None and row.get("LicenseNo") is None):
+        name = row.get("Name") or "User"
+        details = []
+        roles_raw = row.get("Roles")
+        if isinstance(roles_raw, list) and roles_raw:
+            role_names = [str(_CiRow(r).get("RoleName") or "") for r in roles_raw if isinstance(r, dict)]
+            role_names = [rn for rn in role_names if rn]
+            if role_names:
+                details.append(f"Role: {', '.join(role_names)}")
+        if row.get("PhoneNo"):
+            details.append(f"Phone: {row.get('PhoneNo')}")
+        if row.get("Email"):
+            details.append(f"Email: {row.get('Email')}")
+        if row.get("IsActive") is not None:
+            details.append("Active" if row.get("IsActive") else "Inactive")
+        _with_tenant(details)
+        return f"{index}. **{name}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    if row.get("RoleName") is not None and row.get("RoleId") is not None and row.get("SalaryBasisLabel") is None and row.get("UserName") is None:
+        details = []
+        if row.get("IsGlobal") is not None:
+            details.append("Scope: Global" if row.get("IsGlobal") else "Scope: Organization")
+        if row.get("Description"):
+            details.append(str(row.get("Description")))
+        _with_tenant(details)
+        return f"{index}. **{row.get('RoleName')}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    # 0c. RateCardDto / SalaryConfigDto / AmountTallyDto / AccountNumberDto / AdditionalJobDto / System Logs
+    if row.get("RateCardName") is not None:
+        details = []
+        for k, l in (
+            ("VehicleNumber", "Vehicle"),
+            ("VehicleTypeName", "Type"),
+            ("ImplementationName", "Implement Category"),
+            ("ImplementName", "Implement"),
+            ("ImplementCode", "Code"),
+            ("CustomerName", "Client"),
+        ):
+            if row.get(k):
+                details.append(f"{l}: {row.get(k)}")
+        rc_items = row.get("Items")
+        if isinstance(rc_items, list) and rc_items:
+            rate_parts = []
+            for it in rc_items[:3]:
+                if isinstance(it, dict):
+                    ci_it = _CiRow(it)
+                    ut = ci_it.get("UnitTypeLabel", "UnitType") or "Unit"
+                    ur = ci_it.get("UnitRate")
+                    if ur is not None:
+                        rate_parts.append(f"{ut}: {_fmt_inr(ur)}")
+            if rate_parts:
+                details.append(", ".join(rate_parts))
+        if row.get("WaitingChargePerHour") is not None:
+            details.append(f"Waiting/hr: {_fmt_inr(row.get('WaitingChargePerHour'))}")
+        _with_tenant(details)
+        return f"{index}. **{row.get('RateCardName')}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    if row.get("SalaryConfigId") is not None:
+        title = row.get("UserName") or row.get("RoleName") or "Salary Rule"
+        details = []
+        if row.get("RoleName"):
+            details.append(f"Role: {row.get('RoleName')}")
+        if row.get("SalaryBasisLabel"):
+            details.append(f"Basis: {row.get('SalaryBasisLabel')}")
+        if row.get("SalaryAmount") is not None:
+            details.append(_fmt_inr(row.get("SalaryAmount")))
+        if row.get("DefaultBata") is not None:
+            details.append(f"Bata: {_fmt_inr(row.get('DefaultBata'))}")
+        _with_tenant(details)
+        return f"{index}. **{title}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    if row.get("BankName") is not None and row.get("IFSC") is not None:
+        title = f"{row.get('UserName') or 'Account'} — {row.get('BankName')}"
+        details = [f"Acc: {row.get('AccountNo')}", f"IFSC: {row.get('IFSC')}"]
+        if row.get("BranchName"):
+            details.append(str(row.get("BranchName")))
+        _with_tenant(details)
+        return f"{index}. **{title}**\n  - {' | '.join(details)}"
+
+    # 1. ImplementationMasterDto
+    if row.get("ImplementationMasterId") is not None and row.get("ImplementCode") is None:
+        title = row.get("ImplementationName", "Name")
+        details = []
+        vtype = row.get("TypeName")
+        if vtype:
+            details.append(f"Vehicle Type: {vtype}")
+        is_global = row.get("IsGlobal")
+        if is_global is not None:
+            details.append("Scope: Global" if is_global else "Scope: Organization")
+        is_active = row.get("IsActive")
+        if is_active is not None:
+            details.append("Status: Active" if is_active else "Status: Inactive")
+        desc = row.get("Description")
+        if desc:
+            details.append(str(desc))
+        _with_tenant(details)
+        return f"{index}. **{title}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    # 2. ImplementAssetDto
+    if row.get("ImplementCode") is not None:
+        code = row.get("ImplementCode")
+        name = row.get("Name") or row.get("ImplementationName") or "Implement"
+        title = f"{code} — {name}" if str(name) != str(code) else str(code)
+        details = []
+        mtype = row.get("ImplementationName")
+        if mtype:
+            details.append(f"Master Type: {mtype}")
+        own = row.get("OwnershipTypeLabel") or row.get("OwnershipType")
+        if own is not None:
+            details.append(f"Ownership: {own}")
+        st = row.get("StatusLabel") or row.get("Status")
+        if st is not None:
+            details.append(f"Status: {st}")
+        _with_tenant(details)
+        return f"{index}. **{title}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    # 3. VehicleResponseDto
+    if row.get("VehicleNumber") is not None and tool_name == "search_vehicles":
+        vnum = row.get("VehicleNumber")
+        model = row.get("ModelName")
+        vtype = row.get("TypeName")
+        title = f"{vnum}" + (f" — {model}" if model else "") + (f" ({vtype})" if vtype else "")
+        details = []
+        if row.get("BrandName"):
+            details.append(f"Brand: {row.get('BrandName')}")
+        if row.get("FuelName"):
+            details.append(f"Fuel: {row.get('FuelName')}")
+        if row.get("CurrentKilometers") is not None:
+            details.append(f"Meter: {row.get('CurrentKilometers')}")
+        st = row.get("VehicleStatusLabel") or row.get("StatusLabel")
+        if st:
+            details.append(f"Status: {st}")
+        _with_tenant(details)
+        return f"{index}. **{title}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+    # 4. Generic entities (Expense, Job, Driver, Maintenance, Crew, Vehicle Masters, System Logs)
+    code_prefix = row.get("JobKey") or row.get("ImplementCode")
+    main_label = (
+        row.get("Title")
+        or row.get("CustomerName")
+        or row.get("CategoryName")
+        or row.get("TypeName")
+        or row.get("BrandName")
+        or row.get("FuelName")
+        or row.get("Name")
+        or row.get("UserName")
+        or row.get("DriverName")
+        or row.get("MaintenanceTypeName")
+        or row.get("TableName")
+        or row.get("RequestPath")
+        or row.get("EventTypeLabel")
+        or row.get("VehicleNumber")
+        or f"#{row.get('Id', index)}"
+    )
+    if code_prefix and str(code_prefix) not in str(main_label):
+        label = f"{code_prefix} — {main_label}"
+    else:
+        label = str(main_label)
+
+    details = []
+    for lbl, keys in (
+        ("Vehicle", ("VehicleNumber",)),
+        ("Category", ("CategoryName", "Category")),
+        ("Date", ("ExpenseDate", "JobStartDate", "ServiceDate", "WorkDate")),
+        ("Mode", ("PaymentMode", "PaymentType")),
+        ("Type", ("TransactionTypeLabel", "ActionLabel", "EventTypeLabel")),
+        ("Role", ("RoleName",)),
+        ("License", ("LicenseNo",)),
+        ("Expiry", ("LicenseExpiryDate",)),
+        ("Status", ("JobStatusLabel", "SettlementStatusLabel", "SettlementStatus", "StatusLabel", "Status")),
+        ("Vendor", ("VendorName",)),
+        ("Reason", ("Reason",)),
+        ("Message", ("ErrorMessage",)),
+    ):
+        val = row.get(*keys)
+        if val is not None and str(val) != str(main_label):
+            details.append(f"{lbl}: {val}")
+
+    for money_key in ("Amount", "TotalAmount", "CollectedAmount", "BalanceAmount", "EarnedAmount", "PendingAmount"):
+        val = row.get(money_key)
+        if val is not None:
+            details.append(_fmt_inr(val))
+            break
+    if row.get("Incentive") is not None:
+        details.append(f"Bata: {_fmt_inr(row.get('Incentive'))}")
+    if row.get("ServiceReading") is not None:
+        details.append(f"Reading: {row.get('ServiceReading')}")
+    elif row.get("CurrentKilometers") is not None:
+        details.append(f"Meter: {row.get('CurrentKilometers')}")
+
+    _with_tenant(details)
+    return f"{index}. **{label}**" + (f"\n  - {' | '.join(details)}" if details else "")
+
+
 def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
     try:
         data = json.loads(out.output_json) if out.output_json else {}
@@ -334,62 +612,72 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
         return out.output_json or "Done."
 
     if not out.succeeded:
-        if isinstance(data, dict) and data.get("error"):
-            return str(data["error"])
-        return f"Tool `{out.tool_name}` failed."
+        if isinstance(data, dict):
+            err = _CiRow(data).get("error")
+            if err:
+                return str(err)
+        return "Unable to fetch those records right now."
+
+    # Handle top-level array results (e.g. get_unsettled_crew)
+    if isinstance(data, list):
+        label = _TOOL_LABELS.get(out.tool_name, "Results")
+        if len(data) == 0:
+            return f"No {label.lower()} found."
+        lines = [f"**{label} ({len(data)}):**"]
+        for idx, row in enumerate(data[:15], start=1):
+            if isinstance(row, dict):
+                lines.append(_format_item_line(idx, row, out.tool_name))
+        if len(data) > 15:
+            lines.append(f"_...and {len(data) - 15} more record(s)._")
+        return "\n".join(lines)
 
     if not isinstance(data, dict):
         return json.dumps(data, ensure_ascii=False)
 
-    parts: list[str] = []
-    if "count" in data:
-        parts.append(f"Found {data['count']} record(s)")
-    if "totalAmount" in data:
-        parts.append(f"Total: {_fmt_inr(data['totalAmount'])}")
-    elif "totalCollected" in data:
-        parts.append(f"Total Collected: {_fmt_inr(data['totalCollected'])}")
-    elif "totalPending" in data:
-        parts.append(f"Total Pending: {_fmt_inr(data['totalPending'])}")
-
-    header = " | ".join(parts) if parts else f"Live result from `{out.tool_name}`"
-    items = data.get("items")
+    ci = _CiRow(data)
+    items = ci.get("Items")
+    total_count = ci.get("TotalCount", "Count")
     if isinstance(items, list):
+        is_master_rows = bool(items and isinstance(items[0], dict) and _CiRow(items[0]).get("ImplementationMasterId") is not None and _CiRow(items[0]).get("ImplementCode") is None)
+        base_title = "Implementation Masters" if (out.tool_name == "search_implements" and is_master_rows) else _TOOL_LABELS.get(out.tool_name, "Records")
+        shown_count = total_count if total_count is not None else len(items)
         if len(items) == 0:
-            return f"{header}. No matching records found."
-        lines = [header + ":"]
-        for row in items[:8]:
-            if not isinstance(row, dict):
-                continue
-            label = (
-                row.get("title")
-                or row.get("vehicleNumber")
-                or row.get("jobKey")
-                or row.get("name")
-                or row.get("driverName")
-                or row.get("categoryName")
-                or f"#{row.get('id', '')}"
-            )
-            details: list[str] = []
-            for key in ("vehicleNumber", "expenseDate", "jobStartDate", "paymentType", "status", "settlementStatus", "category"):
-                if row.get(key):
-                    details.append(str(row[key]))
-            for money_key in ("amount", "totalAmount", "collectedAmount", "balanceAmount", "pendingAmount"):
-                if row.get(money_key) is not None:
-                    details.append(_fmt_inr(row[money_key]))
-                    break
-            if row.get("currentKilometers") is not None:
-                details.append(f"{row['currentKilometers']} km/hr")
-            lines.append(f"- **{label}**" + (f" ({', '.join(details)})" if details else ""))
-        if len(items) > 8:
-            lines.append(f"_...and {len(items) - 8} more record(s)._")
+            return f"No matching {base_title.lower()} found."
+        total_money = ci.get("TotalAmount", "TotalCollected", "TotalPending")
+        header = f"**{base_title} ({shown_count})**" + (f" · Total: {_fmt_inr(total_money)}" if total_money is not None else "") + ":"
+        lines = [header]
+        for idx, row in enumerate(items[:15], start=1):
+            if isinstance(row, dict):
+                lines.append(_format_item_line(idx, row, out.tool_name))
+        if len(items) > 15:
+            lines.append(f"_...and {len(items) - 15} more record(s)._")
         return "\n".join(lines)
 
-    scalar_pairs = [
-        f"{k}: {_fmt_inr(v) if 'amount' in k.lower() or 'total' in k.lower() else v}"
-        for k, v in data.items()
-        if isinstance(v, (str, int, float, bool))
-    ]
-    return f"{header}\n" + "\n".join(f"- {p}" for p in scalar_pairs[:10])
+    # Handle ExpenseSummaryDto (TotalAmount, TotalCount, ByCategory)
+    by_cat = ci.get("ByCategory")
+    if isinstance(by_cat, list):
+        amt = ci.get("TotalAmount") or 0
+        cnt = ci.get("TotalCount") or 0
+        lines = [f"**Expense Summary:** {cnt} expense(s) totaling **{_fmt_inr(amt)}**"]
+        for idx, c in enumerate(by_cat[:12], start=1):
+            if isinstance(c, dict):
+                crow = _CiRow(c)
+                lines.append(f"{idx}. **{crow.get('CategoryName') or 'Category'}** — {_fmt_inr(crow.get('TotalAmount') or 0)} ({crow.get('Count') or 0} item(s))")
+        return "\n".join(lines)
+
+    parts: list[str] = []
+    title = _TOOL_LABELS.get(out.tool_name, "Details")
+    scalar_pairs: list[str] = []
+    for k, v in data.items():
+        low = str(k).lower()
+        if low in _IGNORE_SCALAR_KEYS or not isinstance(v, (str, int, float, bool)):
+            continue
+        formatted = _fmt_inr(v) if low in _MONEY_KEYS else v
+        scalar_pairs.append(f"- **{k}:** {formatted}")
+
+    if not scalar_pairs and not parts:
+        return f"**{title}:** No records available."
+    return f"**{title}:**\n" + "\n".join(scalar_pairs[:12])
 
 
 def format_tool_outputs_locally(

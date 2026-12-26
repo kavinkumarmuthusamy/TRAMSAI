@@ -77,15 +77,17 @@ Use this approved training manual for **TRAMS AI** across **Local Learned Cache 
 - **Output**:
   - Collection breakdown (paid vs pending balance) on read, or Payment Preview Card showing exact job, payment mode, and collected INR amount before saving.
 
-### 6. Drivers, Crew Wages & Bata Settlements (`search_drivers`, `get_unsettled_crew`, `settle_crew_payout`)
+### 6. Users (`Client`, `Driver`, `Loader/Unloader`, `Staff`), Crew Wages & Salary Configs (`create_user`, `create_salary_config`, `search_drivers`, `get_unsettled_crew`, `settle_crew_payout`)
 - **Sample Inputs**:
+  - Add User/Member: `"Add client Murugan 9876543210"` / `"Add driver Ravi 9876500001"` / `"Add loader Mani 9876511111"`
+  - Salary Config: `"Set Ravi driver daily wage 800 200 bata"` / `"Mani loader salary config per day 600"`
   - Read: `"Which drivers have expiring licenses?"` / `"Pending driver salary list kaattu"`
-  - Write: `"Ravi driver ku 1500 salary plus 200 bata settle pannu"`
+  - Payout: `"Ravi driver ku 1500 salary plus 200 bata settle pannu"`
 - **Process**:
-  1. Check `drivers:View` (`search_drivers`) or `financials:View` (`get_unsettled_crew`).
-  2. Call `settle_crew_payout(crewName="Ravi", amount=1500, incentive=200, transactionType="Salary")` (checks `financials:Create`).
+  1. `create_user` verifies `settings:Create` (and `drivers:Create` when attaching a Driver profile) and shows the Orange Confirmation Card.
+  2. `create_salary_config` verifies `salary_configs:Create`; `settle_crew_payout` verifies `financials:Create` (supports Driver, Loader/Unloader, Operator, Helper, Conductor).
 - **Output**:
-  - Driver compliance/unsettled wage list on reads; Payroll Settlement Preview Card showing Driver, Salary, Incentive/Bata, and Transaction Type (`Salary` / `Bonus` / `Withdrawal` / `Fine`).
+  - Orange Confirmation Card preview before saving Client/Driver/Loader accounts, Salary rules, or Crew payouts to PostgreSQL.
 
 ### 7. Maintenance Service Logs (`search_maintenance_types`, `get_maintenance_records`, `create_maintenance_reading`)
 - **Sample Inputs**:
@@ -127,3 +129,13 @@ Use this approved training manual for **TRAMS AI** across **Local Learned Cache 
   3. Answer is given clearly in the user's language (`EN` / `Tanglish` / `Tamil` / `Hindi`).
 - **Output**:
   - Helpful verified answer with RAG source citations (or fallback notice if another AI model stepped in), plus option to **`Teach Local AI`** so repeated FAQ answers execute with `0` tokens via `[LOCAL_QA]`.
+
+### 11. Rate Card Entry (`search_rate_cards`, `create_rate_card`)
+- **Sample Inputs**:
+  - `"Swaraj Nova (Tractor) Vehicle Number: TN36AB8461 and kalappai Implement Category and hour rate is 1000"`
+  - `"Add rate card"` (prompts for: 1. Vehicle / Model, 2. Implement / Implement Category if applicable, 3. Client / Customer Name or General, 4. Unit Type, 5. Rate per Unit in INR)
+- **Process**:
+  1. Checks `rate_cards:Create`. Resolves Vehicle / Vehicle Type (`Swaraj Nova` / `TN36AB8461` / `Tractor`), optional Implement Category or Asset (`kalappai` / `IMP-0001`), optional Customer (or `General`), Unit Type (`Hours`, `Days`, `Kilometers`, `Acre`, `Trip`, `Load`, `Ton`, `Bag`, `Feet`, `Fixed`), and Rate per Unit (`₹1000`).
+  2. Generates the **Orange Confirmation Card** with arranged field rows (`Rate Card Name`, `Vehicle`, `Implement Category`, `Client / Scope`, `Unit Type`, `Rate per Unit`).
+- **Output**:
+  - Saved to `tb_trams_rate_card` and `tb_trams_rate_card_item` in PostgreSQL only after user clicks **Confirm & Save Change** or confirms by voice.

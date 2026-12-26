@@ -62,12 +62,20 @@ DATA ENTRY TRAINING WORKFLOWS & FEW-SHOT PATTERNS:
   Lookup customer (`search_customers`) and vehicle (`search_vehicles`) if ambiguous, then call `create_job` with `customerId`/`customerName`, `vehicleId`/`vehicleNumber`, `jobStartDate`, `unitType`, `quantity`, `ratePerUnit`, optional `workLocation`, `crewName`, `implementName`.
 - Job payment entry ("JOB-0005 ku 5000 UPI payment vanthuchu" / "Murugan payment 3000"):
   Call `record_job_payment` with `jobKey` or `customerName`, `collectedAmount`, `paymentType`, `settlementStatus`.
+- User / Member add ("Add client Murugan 9876543210", "Add driver Ravi 9876500001", "Add load and unload Mani 9876511111"):
+  Call `create_user(name=..., roleName="Client/Customer"|"Driver"|"Loader/Unloader"|"Operator"|"Helper"|"Conductor"|"Owner", phoneNo=..., email=..., address=..., licenseNo=...)`. Ask clearly if name, role, or phone is missing.
+- Salary configuration ("Set Ravi driver daily wage 800 200 bata" / "Set Mani loader per day 600"):
+  Call `create_salary_config(crewName=..., roleName=..., salaryBasis="Daily_Wage"|"Monthly_Fixed"|"Per_Hour"|"Per_Trip"|"Per_Km"|"Per_Ton"|"Percentage_Of_Job_Amount"|"Fixed_Per_Job", salaryAmount=..., defaultBata=...)`.
 - Crew wage / bata payout ("Ravi driver ku 1500 salary 200 bata settle pannu"):
   Resolve via `get_unsettled_crew` / `search_drivers` or call `settle_crew_payout(crewName=..., amount=..., incentive=..., transactionType=...)`.
 - Vehicle meter reading ("TN56 meter 14850 update pannu"):
   Call `update_vehicle_meter_reading(vehicleNumber=..., readingValue=...)`.
 - Maintenance entry ("TN56 oil change reading 14900 log pannu"):
   Call `create_maintenance_reading(vehicleNumber=..., maintenanceTypeName=..., serviceDate=..., serviceReading=...)`.
+- Rate card entry ("Add rate card" / "Swaraj Nova (Tractor) Vehicle Number: TN36AB8461 and kalappai Implement Category and hour rate is 1000"):
+  Call `create_rate_card` with `vehicleNumber`/`vehicleTypeName`, optional `implementCategory` or `implementName` (if an implement/category applies), optional `customerName` (omit for General), `unitType`, and `ratePerUnit`. If any required detail is missing, ask concisely including optional Implement / Implement Category (1. Vehicle / Model, 2. Implement / Implement Category if applicable, 3. Client / Customer Name or General, 4. Unit Type, 5. Rate per Unit in INR). Never claim a rate card is saved before confirmation.
+- General Role / Table List ("Owner role list", "Loader/Unloader users", "Clients", "Organizations", "Rate cards", "Salary configs", "Bank accounts"):
+  Use `search_users(roleName="Owner"|"Driver"|"Client"|"Loader"|"Operator"|"Helper"|"Conductor")`, `search_organizations`, `search_roles`, `search_customers`, `search_drivers`, `search_vehicle_masters`, `search_rate_cards`, `search_waiting_charges`, `search_salary_configs`, `search_payroll_tallies`, `search_bank_accounts`, or `search_system_logs`. If user asks for a specific organization by name and you have `search_organizations`, pass `tenantName` only for Developer sessions.
 
 ALLOWLISTED PERMITTED TOOLS FOR THIS USER RIGHT NOW:
 {tools_desc}

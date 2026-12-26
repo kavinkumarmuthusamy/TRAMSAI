@@ -59,11 +59,30 @@ _TANGLISH_LEXICON: dict[str, str] = {
     "service": "maintenance service",
     "oil": "oil change maintenance",
     "manineram": "hours",
-    "mani": "hours",
     "roobai": "INR",
     "ku": "for",
     "kku": "for",
-    "la": "at rate",
+    "la": "in",
+    "kooli": "wage salary",
+    "varavu": "received payment",
+    "kadan": "balance pending",
+    "kalappai": "cultivator implement",
+    "rotator": "rotator implement",
+    "loader": "loader",
+    "unloader": "unloader",
+    "aalu": "staff helper",
+    "naal": "daily",
+    "maasam": "month",
+    "masam": "month",
+    "vaaram": "week",
+    "uruvakku": "create",
+    "podunga": "add",
+    "kaattu": "show",
+    "kaattunga": "show",
+    "sollunga": "show",
+    "kodunga": "give",
+    "maathunga": "update",
+    "vaangu": "collect",
     "driver": "driver",
     "diesel": "diesel",
     "petrol": "petrol",
@@ -106,6 +125,13 @@ _TAMIL_HINTS: dict[str, str] = {
     "பராமரிப்பு": "maintenance",
     "பில்": "bill",
     "மணி": "hours",
+    "சொல்லு": "show",
+    "காட்டு": "show",
+    "என்ன": "what",
+    "பட்டியல்": "list",
+    "ஓட்டுநர்": "driver",
+    "சம்பளம்": "salary",
+    "கட்டணம்": "payment",
 }
 
 _HINDI_HINTS: dict[str, str] = {
@@ -131,6 +157,9 @@ _HINDI_HINTS: dict[str, str] = {
     "किराया": "rental job",
     "मरम्मत": "maintenance",
     "घंटे": "hours",
+    "दिखाओ": "show",
+    "सूची": "list",
+    "ड्राइवर": "driver",
 }
 
 _INDIAN_CURRENCY_COMMA_RE = re.compile(r"(\d),(\d)")
@@ -175,6 +204,8 @@ def normalize_user_query(text: str, requested_language: str, reference_date_iso:
 
     # Expand Tanglish/Tamil/Hindi terms into clean English semantic hints
     hint = _INDIAN_CURRENCY_COMMA_RE.sub(r"\1\2", raw)
+    # Only expand 'mani' to hours when preceded by a digit (so the Tamil name 'Mani' stays intact)
+    hint = re.sub(r"\b(\d+(?:\.\d+)?)\s*mani\b", r"\1 hours", hint, flags=re.IGNORECASE)
     for term, eng in _TAMIL_HINTS.items():
         if term in hint:
             hint = hint.replace(term, f"{term} ({eng})")

@@ -518,3 +518,465 @@ def test_inbuilt_local_ai_works_on_hosted_render_with_zero_ollama_and_zero_token
     )
     assert r_unauth.status_code == 200
     assert r_unauth.json()["tool_calls"] == []
+
+
+def test_pascalcase_paged_implements_and_masters_format_cleanly_without_rupee_counts(tmp_path: Path) -> None:
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    impl_tool = {
+        "name": "search_implements",
+        "description": "Search implements or masters",
+        "is_write": False,
+        "is_destructive": False,
+        "menu_key": "implements",
+        "required_action": "View",
+        "parameters_schema": {"type": "object", "properties": {"query": {"type": "string"}, "kind": {"type": "string"}}},
+    }
+
+    # Hop 0: "implement list" -> assets; "implement master list" -> kind="masters"
+    h0_assets = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={"message": "implement list", "preferred_provider": "auto", "reference_date": "2026-12-26", "permitted_tools": [impl_tool]},
+    )
+    assert h0_assets.status_code == 200
+    assert h0_assets.json()["tool_calls"][0]["tool_name"] == "search_implements"
+    assert h0_assets.json()["tool_calls"][0]["arguments"] == {}
+
+    h0_masters = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={"message": "implement master list", "preferred_provider": "auto", "reference_date": "2026-12-26", "permitted_tools": [impl_tool]},
+    )
+    assert h0_masters.status_code == 200
+    assert h0_masters.json()["tool_calls"][0]["arguments"].get("kind") == "masters"
+
+    # Hop 1 with raw .NET PascalCase PagedResultDto<ImplementAssetDto> JSON
+    h1_assets = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "implement",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [impl_tool],
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "search_implements",
+                    "succeeded": True,
+                    "output_json": (
+                        '{"Items":['
+                        '{"ImplementAssetId":1,"ImplementCode":"5KA001","Name":"5 kalappai","ImplementationName":"kalappai","OwnershipTypeLabel":"Own","StatusLabel":"Active"},'
+                        '{"ImplementAssetId":2,"ImplementCode":"IMP-0001","Name":"Spring kalappai","ImplementationName":"kalappai","OwnershipTypeLabel":"Own","StatusLabel":"Active"}'
+                        '],"TotalCount":2,"PageNumber":1,"PageSize":15,"TotalPages":1,"HasPreviousPage":false,"HasNextPage":false}'
+                    ),
+                }
+            ],
+        },
+    )
+    assert h1_assets.status_code == 200
+    reply_a = h1_assets.json()["reply"]
+    assert "₹" not in reply_a
+    assert "HasPreviousPage" not in reply_a
+    assert "Live result from" not in reply_a
+    assert "Implement Assets (2)" in reply_a
+    assert "5KA001 — 5 kalappai" in reply_a
+    assert "IMP-0001 — Spring kalappai" in reply_a
+
+    # Hop 1 with PascalCase PagedResultDto<ImplementationMasterDto> JSON
+    h1_masters = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "implement master list",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [impl_tool],
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "search_implements",
+                    "succeeded": True,
+                    "output_json": (
+                        '{"Items":['
+                        '{"ImplementationMasterId":1,"ImplementationName":"kalappai","IsGlobal":false,"IsActive":true},'
+                        '{"ImplementationMasterId":2,"ImplementationName":"Rotator","IsGlobal":false,"IsActive":true}'
+                        '],"TotalCount":2,"PageNumber":1,"PageSize":25,"TotalPages":1}'
+                    ),
+                }
+            ],
+        },
+    )
+    assert h1_masters.status_code == 200
+    reply_m = h1_masters.json()["reply"]
+    assert "Implementation Masters (2)" in reply_m
+    assert "kalappai" in reply_m
+    assert "Rotator" in reply_m
+    assert "Organization" in reply_m
+    assert cloud_stub.calls == 0
+
+
+def test_all_roles_and_tables_match_inbuilt_with_clean_formatting_and_tenant_tags(tmp_path: Path) -> None:
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    def _tool(name: str, menu_key: str) -> dict[str, Any]:
+        return {
+            "name": name,
+            "description": name,
+            "is_write": False,
+            "is_destructive": False,
+            "menu_key": menu_key,
+            "required_action": "View",
+            "parameters_schema": {"type": "object", "properties": {}},
+        }
+
+    all_tools = [
+        _tool("search_organizations", "organizations"),
+        _tool("search_users", "settings"),
+        _tool("search_roles", "roles"),
+        _tool("search_drivers", "drivers"),
+        _tool("search_customers", "jobs"),
+        _tool("search_vehicle_masters", "vehicles"),
+        _tool("search_rate_cards", "rate_cards"),
+        _tool("search_waiting_charges", "waiting_charges"),
+        _tool("search_salary_configs", "salary_configs"),
+        _tool("search_payroll_tallies", "financials"),
+        _tool("search_bank_accounts", "bank_accounts"),
+        _tool("get_unsettled_crew", "financials"),
+    ]
+
+    for prompt, expected_tool, expected_arg in (
+        ("owner role list", "search_users", ("roleName", "Owner")),
+        ("loading and unloading role list", "search_users", ("roleName", "Loader")),
+        ("client role list", "search_users", ("roleName", "Client")),
+        ("all organizations list", "search_organizations", None),
+        ("rate card list", "search_rate_cards", None),
+        ("salary config list", "search_salary_configs", None),
+        ("bank account list", "search_bank_accounts", None),
+        ("vehicle category list", "search_vehicle_masters", ("masterType", "categories")),
+        ("Pending driver salary list", "get_unsettled_crew", None),
+    ):
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": all_tools,
+            },
+        )
+        assert resp.status_code == 200
+        tc = resp.json()["tool_calls"][0]
+        assert tc["tool_name"] == expected_tool
+        if expected_arg:
+            assert tc["arguments"].get(expected_arg[0]) == expected_arg[1]
+
+    # Multi-tenant Developer Hop 1 output formats TenantName + Role cleanly
+    hop1_users = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "loading and unloading role list",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": all_tools,
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "search_users",
+                    "succeeded": True,
+                    "output_json": (
+                        '{"Items":['
+                        '{"Name":"Alpha Loader","PhoneNo":"9111111102","TenantName":"Alpha Transport","IsActive":true,"Roles":[{"RoleName":"Loader/Unloader"}]},'
+                        '{"Name":"Omega Loader","PhoneNo":"9222222102","TenantName":"Omega Logistics","IsActive":true,"Roles":[{"RoleName":"Loader/Unloader"}]}'
+                        '],"TotalCount":2}'
+                    ),
+                }
+            ],
+        },
+    )
+    assert hop1_users.status_code == 200
+    txt = hop1_users.json()["reply"]
+    assert "Users & Role Members (2)" in txt
+    assert "Alpha Loader" in txt and "Org: Alpha Transport" in txt
+    assert "Omega Loader" in txt and "Role: Loader/Unloader" in txt
+    assert cloud_stub.calls == 0
+
+
+def test_rate_card_entry_parses_vehicle_implement_category_and_clarification(tmp_path: Path) -> None:
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    create_tool = {
+        "name": "create_rate_card",
+        "description": "Create rate card",
+        "is_write": True,
+        "is_destructive": False,
+        "menu_key": "rate_cards",
+        "required_action": "Create",
+        "parameters_schema": {"type": "object", "properties": {}},
+    }
+
+    # 1. Incomplete request asks all 5 details INCLUDING Implement / Implement Category
+    ask_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "add rate card",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [create_tool],
+        },
+    )
+    assert ask_resp.status_code == 200
+    ask_data = ask_resp.json()
+    assert ask_data["status"] == "clarification"
+    assert "Implement / Implement Category" in ask_data["reply"]
+    assert "orange confirmation card" in ask_data["reply"]
+
+    # 2. Combined Tractor + Vehicle Number + Implement Category + Hour rate extracts deterministically
+    full_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "Swaraj Nova (Tractor) Vehicle Number: TN36AB8461  and kalappai Implement Category  and  hour rate is 1000",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": [create_tool],
+        },
+    )
+    assert full_resp.status_code == 200
+    full_data = full_resp.json()
+    assert full_data["status"] == "tool_calls"
+    tc = full_data["tool_calls"][0]
+    assert tc["tool_name"] == "create_rate_card"
+    assert tc["arguments"]["vehicleNumber"] == "TN36AB8461"
+    assert tc["arguments"]["vehicleTypeName"] == "Tractor"
+    assert tc["arguments"]["implementCategory"] == "kalappai"
+    assert tc["arguments"]["unitType"] == "Hours"
+    assert tc["arguments"]["ratePerUnit"] == 1000
+    assert cloud_stub.calls == 0
+
+
+def test_client_driver_loader_salary_payment_and_expense_match_zero_token(tmp_path: Path) -> None:
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    def _wtool(name: str, menu_key: str) -> dict[str, Any]:
+        return {
+            "name": name,
+            "description": name,
+            "is_write": True,
+            "is_destructive": False,
+            "menu_key": menu_key,
+            "required_action": "Create",
+            "parameters_schema": {"type": "object", "properties": {}},
+        }
+
+    tools = [
+        _wtool("create_user", "settings"),
+        _wtool("create_salary_config", "salary_configs"),
+        _wtool("settle_crew_payout", "financials"),
+        _wtool("record_job_payment", "job_payments"),
+        _wtool("create_expense", "expenses"),
+    ]
+
+    cases = [
+        ("Add client Murugan 9876543210", "create_user", {"name": "Murugan", "roleName": "Client/Customer", "phoneNo": "9876543210"}),
+        ("Add driver Ravi 9876500001 license TN3612345", "create_user", {"name": "Ravi", "roleName": "Driver", "phoneNo": "9876500001", "licenseNo": "TN3612345"}),
+        ("Add load and unload Mani 9876511111", "create_user", {"name": "Mani", "roleName": "Loader/Unloader", "phoneNo": "9876511111"}),
+        ("Set Mani loader daily wage 750 150 bata", "create_salary_config", {"crewName": "Mani", "roleName": "Loader/Unloader", "salaryBasis": "Daily_Wage", "salaryAmount": 750, "defaultBata": 150.0}),
+        ("Ravi driver ku 1500 salary 200 bata settle pannu", "settle_crew_payout", {"crewName": "Ravi", "amount": 1500, "incentive": 200.0, "transactionType": "Salary"}),
+        ("JOB-0005 ku 5000 UPI payment vanthuchu", "record_job_payment", {"jobKey": "JOB-0005", "collectedAmount": 5000, "paymentType": "UPI"}),
+        ("Add tyre repair 800 cash", "create_expense", {"title": "Tyre Repair", "amount": 800, "paymentMode": "Cash", "categoryName": "Maintenance"}),
+    ]
+    for prompt, exp_tool, exp_args in cases:
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "tool_calls", f"{prompt} -> {data}"
+        tc = data["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool
+        for k, v in exp_args.items():
+            assert tc["arguments"].get(k) == v, f"{prompt}: {k} expected {v}, got {tc['arguments']}"
+
+    for incomplete in ("add client", "add salary", "add payment", "add expense"):
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": incomplete,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "clarification"
+        assert "orange confirmation card" in data["reply"]
+
+    assert cloud_stub.calls == 0
+
+
+def test_audit_fixes_tanglish_mani_ratecard_format_and_local_ops_training(tmp_path: Path) -> None:
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    def _tool(name: str, menu_key: str, *, is_write: bool = True, action: str = "Create") -> dict[str, Any]:
+        return {
+            "name": name,
+            "description": name,
+            "is_write": is_write,
+            "is_destructive": name == "delete_expense",
+            "menu_key": menu_key,
+            "required_action": action,
+            "parameters_schema": {"type": "object", "properties": {}},
+        }
+
+    tools = [
+        _tool("create_user", "settings"),
+        _tool("create_salary_config", "salary_configs"),
+        _tool("create_expense", "expenses"),
+        _tool("update_expense", "expenses", action="Edit"),
+        _tool("delete_expense", "expenses", action="Delete"),
+        _tool("create_job", "jobs"),
+        _tool("create_maintenance_reading", "maintenance"),
+        _tool("search_jobs", "jobs", is_write=False, action="View"),
+        _tool("search_rate_cards", "rate_cards", is_write=False, action="View"),
+    ]
+
+    # 1. Regression: Tanglish 'la' must NOT inject false 'rate', and name 'Mani' must NOT become 'hours'
+    loader_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "Add load and unload Mani 9876511111",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": tools,
+        },
+    )
+    assert loader_resp.status_code == 200
+    assert loader_resp.json()["tool_calls"][0]["arguments"]["name"] == "Mani"
+
+    exp_la_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "TN56 la diesel 2500 UPI podu",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-26",
+            "permitted_tools": tools,
+        },
+    )
+    assert exp_la_resp.status_code == 200
+    exp_tc = exp_la_resp.json()["tool_calls"][0]
+    assert exp_tc["tool_name"] == "create_expense"
+    assert exp_tc["arguments"]["amount"] == 2500
+    assert exp_tc["arguments"]["paymentMode"] == "UPI"
+
+    # 2. Local model covers Job, Maintenance, Expense Edit/Delete, and Tamil Job Summary at 0 tokens
+    for prompt, exp_tool, check_key, check_val in (
+        ("Create job for Murugan with TN56 4 hours rate 1200", "create_job", "customerName", "Murugan"),
+        ("TN56 oil change reading 14900 next 15500 log pannu", "create_maintenance_reading", "serviceReading", 14900),
+        ("Nethu diesel expense 2500 aa maathu", "update_expense", "targetDate", "2026-12-25"),
+        ("Delete yesterday diesel expense", "delete_expense", "targetDate", "2026-12-25"),
+        ("இன்று உள்ள job summary சொல்லு", "search_jobs", "fromDate", "2026-12-26"),
+    ):
+        r = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert r.status_code == 200
+        tc = r.json()["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool
+        assert tc["arguments"].get(check_key) == check_val
+
+    # 3. RateCard formatter displays Implement Category and multi-unit INR rate items
+    rc_fmt = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "rate card list",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": tools,
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "search_rate_cards",
+                    "succeeded": True,
+                    "output_json": (
+                        '{"Items":[{"RateCardId":1,"RateCardName":"TN36AB8461 · kalappai (Hours)",'
+                        '"VehicleNumber":"TN36AB8461","ImplementationName":"kalappai",'
+                        '"Items":[{"UnitTypeLabel":"Hours","UnitRate":1000}]}],"TotalCount":1}'
+                    ),
+                }
+            ],
+        },
+    )
+    assert rc_fmt.status_code == 200
+    rc_txt = rc_fmt.json()["reply"]
+    assert "Implement Category: kalappai" in rc_txt
+    assert "Hours: ₹1,000.00" in rc_txt
+    assert cloud_stub.calls == 0
