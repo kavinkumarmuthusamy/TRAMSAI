@@ -75,8 +75,9 @@ async def run_chat_turn(
     pref_key = (req.preferred_provider or "").strip().lower()
     bypass_cache = pref_key.startswith("cloud:")
 
+    is_tool_turn = bool(req.tool_round_outputs)
     if req.tool_round_outputs and pref_key in {"local-cache", "local-inbuilt"}:
-        res = format_tool_outputs_locally(req, lang, citations)
+        res = format_tool_outputs_locally(req, lang, [])
         if pref_key == "local-inbuilt":
             res.usage.provider_key = "local-inbuilt"
             res.usage.model_name = "trams-inbuilt-nlp"
@@ -85,11 +86,15 @@ async def run_chat_turn(
     if local_cache_enabled and not bypass_cache and not req.tool_round_outputs:
         local_hit = try_resolve_locally(req, lang, citations)
         if local_hit is not None:
+            if local_hit.status == "tool_calls":
+                local_hit.citations = []
             return local_hit
 
     if inbuilt_ai_enabled and not bypass_cache and not req.tool_round_outputs:
         inbuilt_hit = try_resolve_inbuilt(req, lang, citations)
         if inbuilt_hit is not None:
+            if inbuilt_hit.status == "tool_calls":
+                inbuilt_hit.citations = []
             return inbuilt_hit
 
     effective_preferred = req.preferred_provider
@@ -120,7 +125,7 @@ async def run_chat_turn(
             detected_language=lang.detected_language,
             normalized_query_hint=lang.normalized_english_hint,
             tool_calls=valid_calls,
-            citations=citations,
+            citations=[],
             usage=turn_result.usage,
             injection_warning=injection_warning,
             fallback_notice=fallback_notice,
@@ -147,7 +152,7 @@ async def run_chat_turn(
             detected_language=lang.detected_language,
             normalized_query_hint=lang.normalized_english_hint,
             clarification_options=options,
-            citations=citations,
+            citations=[] if is_tool_turn else citations,
             usage=turn_result.usage,
             injection_warning=injection_warning,
             fallback_notice=fallback_notice,
@@ -158,7 +163,7 @@ async def run_chat_turn(
         reply=turn_result.reply_text or "I could not generate a response for that request.",
         detected_language=lang.detected_language,
         normalized_query_hint=lang.normalized_english_hint,
-        citations=citations,
+        citations=[] if is_tool_turn else citations,
         usage=turn_result.usage,
         injection_warning=injection_warning,
         fallback_notice=fallback_notice,

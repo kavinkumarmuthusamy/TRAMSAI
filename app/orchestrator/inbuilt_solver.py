@@ -168,8 +168,11 @@ def try_resolve_inbuilt(
             return _ok_tool("search_drivers", {}, lang, citations, started)
 
     # 5. Vehicle / Implement lookup
-    if (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "jcb"}) and not (words & {"job", "jobs", "maintenance", "service"}):
-        if "search_vehicles" in permitted and (veh_plate or words & {"list", "show", "search", "find", "status", "km", "hours", "detail", "details"}):
+    if (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "jcb", "fleet"}) and not (words & {"job", "jobs", "maintenance", "service"}):
+        if "search_vehicles" in permitted and (
+            veh_plate
+            or words & {"list", "show", "search", "find", "status", "km", "hours", "detail", "details", "registered", "all", "current", "check", "available", "what", "my"}
+        ):
             return _ok_tool("search_vehicles", {"query": veh_plate or ""}, lang, citations, started)
 
     if words & {"implement", "implements"} and "search_implements" in permitted:
