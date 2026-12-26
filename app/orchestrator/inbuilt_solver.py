@@ -3,7 +3,9 @@ import re
 import time
 
 from app.language.normalizer import LanguageAnalysis
+from app.orchestrator.inbuilt_calculator import try_resolve_calculation_query
 from app.orchestrator.inbuilt_rate_card_parser import try_resolve_rate_card_entry
+from app.orchestrator.inbuilt_reports import try_resolve_unified_report_query
 from app.orchestrator.inbuilt_write_parsers import try_resolve_inbuilt_writes
 from app.orchestrator.local_learner import (
     _extract_non_vehicle_numbers,
@@ -92,7 +94,7 @@ def try_resolve_inbuilt(
     started = time.perf_counter()
     permitted = {t.name for t in req.permitted_tools}
     words = _word_set(f"{lang.normalized_english_hint} {req.message}")
-    if words & {"year", "quarter", "annual", "custom", "between"}:
+    if words & {"quarter", "annual"}:
         return None
     veh_plate = _extract_vehicle_plate(req.message)
     nums = _extract_non_vehicle_numbers(req.message)
@@ -103,11 +105,15 @@ def try_resolve_inbuilt(
     if rate_card_res is not None:
         return rate_card_res
 
-    # 1. Explicit meter update (non-destructive, still creates .NET preview & confirm token)
+    # 1. Explicit OR casual everyday meter update (e.g. "TN56 meter 14850" / "TN56 14850 km")
+    has_q_word = "?" in (req.message or "") or bool(words & {"what", "how", "evlo", "check", "show", "list", "status", "report", "calculate"})
+    is_meter_cmd = bool(
+        (words & {"meter", "odometer", "reading"} and (words & {"update", "set", "entry", "log"} or (not has_q_word and veh_plate and len(nums) == 1)))
+        or (not has_q_word and words & {"km", "kms"} and veh_plate and len(nums) == 1)
+    )
     if (
-        words & {"meter", "odometer", "reading"}
-        and words & {"update", "set", "entry", "log"}
-        and not (words & {"maintenance", "oil", "service", "delete", "remove"})
+        is_meter_cmd
+        and not (words & {"maintenance", "oil", "service", "delete", "remove", "job", "expense", "diesel", "rate", "salary"})
         and veh_plate
         and len(nums) == 1
         and float(nums[0]) >= 0
@@ -126,9 +132,19 @@ def try_resolve_inbuilt(
     if inbuilt_write_res is not None:
         return inbuilt_write_res
 
+    # 2b. Maintenance, Expense, Salary & Profit Calculations (both standalone formulas & live DB tools)
+    calc_res = try_resolve_calculation_query(req, lang, citations, words, veh_plate, nums, date_args, permitted, started)
+    if calc_res is not None:
+        return calc_res
+
     # All remaining built-in intents are READ-ONLY queries; abort if write/comparison intent present
     if words & _WRITE_EXCLUDES:
         return None
+
+    # 3. Cross-table joined report across all TRAMS tables with arbitrary filters & grouping
+    unified_rep = try_resolve_unified_report_query(req, lang, citations, words, veh_plate, date_args, permitted, started)
+    if unified_rep is not None:
+        return unified_rep
 
     # 3a. Organizations / Tenants & Access Roles / Users by Role (Owner, Driver, Client, Loader/Unloader, Operator, Helper, Conductor)
     role_keywords = {
@@ -267,13 +283,13 @@ def try_resolve_inbuilt(
         return _ok_tool("search_implements", {}, lang, citations, started)
 
     # 6. Client Details, Client Unpaid / Not-Paid Jobs & Rental Jobs lookup
-    has_unpaid_intent = bool(words & {"unpaid", "due", "outstanding", "bakki"} or ("not" in words and "paid" in words))
+    has_unpaid_intent = bool(words & {"unpaid", "due", "outstanding", "bakki", "balance"} or ("not" in words and "paid" in words))
     has_client_kw = bool(words & {"client", "clients", "customer", "customers"})
-    if (has_client_kw or (has_unpaid_intent and words & {"job", "jobs", "list", "show", "get", "detail", "details", "balance", "against"})) and not (
-        words & {"salary", "wage", "wages", "bata", "driver", "drivers", "crew", "report", "reports"}
+    if (has_client_kw or (has_unpaid_intent and words & {"job", "jobs", "list", "show", "get", "detail", "details", "balance", "bakki", "due", "against", "evlo", "how", "much"})) and not (
+        words & {"salary", "wage", "wages", "bata", "driver", "drivers", "crew", "report", "reports", "maintenance", "service", "expense", "expenses", "diesel"}
     ):
         cleaned_cust = re.sub(
-            r"\b(?:particular|specific|client|clients|customer|customers|against|for|of|the|job|jobs|detail|details|info|profile|statement|not|paid|payed|unpaid|pending|balance|due|outstanding|list|show|get|all|check|find|what|is|are|kaattu|sollu|bakki)\b",
+            r"\b(?:particular|specific|client|clients|customer|customers|against|for|of|the|job|jobs|detail|details|info|profile|statement|not|paid|payed|unpaid|pending|balance|due|outstanding|list|show|get|all|check|find|what|how|much|evlo|kodukkanum|tharanum|is|are|kaattu|sollu|bakki)\b",
             " ",
             req.message or "",
             flags=re.IGNORECASE,

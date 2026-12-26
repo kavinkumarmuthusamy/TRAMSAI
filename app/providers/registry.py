@@ -208,6 +208,17 @@ class ProviderRegistry:
 
         primary = candidates[0]
         failures: list[str] = []
+        best_partial: tuple[dict[str, Any], AiUsageMetrics, str | None] | None = None
+
+        def _is_weak_vision_result(parsed: dict[str, Any]) -> bool:
+            mt = str(parsed.get("meter_type") or "unknown").lower()
+            conf = float(parsed.get("confidence") or 0.0) if isinstance(parsed.get("confidence"), (int, float)) else 0.0
+            has_val = (
+                parsed.get("reading_value") is not None
+                or parsed.get("bill_amount") is not None
+                or bool(parsed.get("license_no"))
+            )
+            return mt == "unknown" or (not has_val and conf < 0.65)
 
         for idx, provider in enumerate(candidates):
             try:
@@ -222,9 +233,17 @@ class ProviderRegistry:
                         f"{primary.display_name} vision failed ({failures[0]}); "
                         f"extracted using {provider.display_name} ({provider.model_name})."
                     )
+                if _is_weak_vision_result(parsed) and idx + 1 < len(candidates):
+                    if best_partial is None:
+                        best_partial = (parsed, usage, notice)
+                    failures.append(f"{provider.display_name} returned incomplete extraction")
+                    continue
                 return parsed, usage, notice
             except ProviderInvocationError as exc:
                 failures.append(str(exc)[:140])
                 continue
+
+        if best_partial is not None:
+            return best_partial
 
         raise ProviderInvocationError("All configured Vision AI providers failed: " + " | ".join(failures))

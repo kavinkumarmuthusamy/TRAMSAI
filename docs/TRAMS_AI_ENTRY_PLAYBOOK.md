@@ -151,3 +151,41 @@ TRAMS AI (`AiWritePreviewService` + local parsers) rejects invalid requests upfr
 - **Users / Drivers**: `phoneNo` and `alternatePhoneNo` must match 10-digit Indian mobile (`^[6-9]\d{9}$`, `+91`/leading `0` normalized); explicit `email` must be valid format (`<= 150`); optional Driver `licenseNo` must be 6–50 chars (`[A-Z0-9\s-]`); `experienceYears` must be `0–80`.
 - **Salary Configs & Payouts**: `salaryAmount >= 0.01` (`<= 100` for `Percentage_Of_Job_Amount`); `defaultBata >= 0`; `effectiveTo >= effectiveFrom`; **`isTemporaryOverride = true` requires BOTH a Staff User (`userId`/`crewName`) AND `effectiveTo`**; `settle_crew_payout` validates `amount >= 0.01`, `incentive >= 0`, and pending unsettled `jobCrewId` ownership.
 - **Rate Cards**: ANY 1 of 4 targets (`VehicleType`, `Vehicle`, `ImplementMaster`, `ImplementAsset`), optional Vehicle+Implement pairing, optional Customer (`General` default), `waitingChargePerHour >= 0`, `MinUnits >= 0`, positive `UnitRate`, and no duplicate `(ChargeType, UnitType)` lines.
+
+---
+
+### 13. Maintenance, Expense, Salary & Profit Calculations (`get_salary_calculation`, `get_expense_and_profit_calculation`, `get_maintenance_due_calculation`)
+TRAMS AI performs both **live database calculations** (at `0` cloud tokens via `.NET` read tools) and **standalone formula calculations** (for custom/hypothetical numbers):
+- **Monthly Salary & Payroll Pro-ration (`get_salary_calculation`)**:
+  - `EffectiveMonthlyDays = max(0, DaysInMonth - DailyWageOverrideDays)`
+  - `ProratedMonthlyPay = round(MonthlyFixedBase * EffectiveMonthlyDays / DaysInMonth, 2)`
+  - `GrossCalculatedPay = ProratedMonthlyPay + DailyWageEarned + OtherJobWagesEarned + BataTotal`
+  - `NetBalanceDue = max(0, GrossCalculatedPay - PaidAndDeducted)` (tracks Salary + Bonus + Incentives - Withdrawals - Fines + pending Unsettled Job Wages).
+- **Maintenance Service Interval & Spend (`get_maintenance_due_calculation`)**:
+  - `RemainingToService = NextServiceReading - CurrentKilometers` -> `OVERDUE` if `<= 0`, `Due Soon` if `<= 250`, else `OK`.
+  - Sums maintenance-linked expenses (`VehicleMaintenanceRecordId != null` or Maintenance/Repair/Spare/Service categories) when `expenses:View` is permitted.
+- **Expense Breakdown & Net Operating Profit (`get_expense_and_profit_calculation`)**:
+  - Splits total spend into **Fuel**, **Maintenance/Repair**, and **Other/General**, grouped by category, payment mode, and vehicle.
+  - When `reports:View` and `financials:View` are permitted, calculates `NetOperatingProfit = TotalJobRevenue - TotalExpenseAmount - CrewPayrollNetPaid`.
+
+---
+
+### 14. Cross-Table Joined Reporting & Multi-Filter Engine (`query_unified_report`)
+For complex reports that combine multiple modules or filter across specific dimensions in **one unified query**, TRAMS AI calls `query_unified_report` (EF Core LINQ joins across `Jobs`, `Users/Customers`, `JobVehicleLogs`, `Vehicles/VehicleTypes/Brands/FuelTypes`, `ImplementAssets/ImplementationMasters`, `RateCards`, `JobBillingItems`, `AdditionalJobs`, `JobCrewAssignments/Drivers/Roles/SalaryConfigs`, `JobPayments`, `Expenses/ExpenseCategories`, `VehicleMaintenanceRecords/MaintenanceTypes`, `AmountTallies`, and `TenantMasters` — zero raw model-generated SQL):
+- **Report Modes (`reportType`)**: `comprehensive` (all permitted tables), `jobs`, `vehicle`, `client`, `crew`, `implement`, `expenses`, `maintenance`, `payments`, `unpaid`, `profit`.
+- **Cross-Table Groupings (`groupBy`)**: `none`, `client`, `vehicle`, `driver`, `implement`, `category`, `date`.
+- **Particular Multi-Filters**: `fromDate`, `toDate`, `customerName`, `vehicleNumber`, `vehicleTypeName`, `brandName`, `fuelTypeName`, `implementName`, `implementCategory`, `crewName`, `roleName`, `jobKey`, `jobStatus`, `paymentStatus` (`unpaid`/`paid`/`partial`), `paymentMode` (`UPI`/`Cash`/`Bank`), `expenseCategory`, `maintenanceType`, `workLocation`, `query`, and `tenantName` (Developer only).
+- **Security**: Enforces `reports:View` at the gate plus per-slice module RBAC (`jobs:View`, `job_payments:View`, `vehicles:View`, `implements:View`, `drivers:View`, `expenses:View`, `maintenance:View`, `financials:View`) and Driver-only self-scoping.
+
+---
+
+### 15. Everyday Natural Prompts, Fast Smart Replies & UI Prompt/Card Editing
+Normal fleet owners, drivers, and supervisors do **not** need robotic commands or form jargon. Everyday casual shorthand works instantly at `0` cloud tokens:
+- **Casual Expenses**: `"Diesel 2500 TN56 UPI"`, `"Toll 350 cash"`, `"Puncture 300"`, `"Tea snacks 150"`, `"TN56 oil 800 cash"` -> instant Orange Confirmation Card (`create_expense`).
+- **Casual Payments**: `"Murugan 5000 kodutharu UPI"`, `"JOB-0005 3000 paid"`, `"Murugan balance evlo?"` -> records payment or returns unpaid client statement.
+- **Casual Rental Jobs**: `"Murugan TN56 4 hours 1200"`, `"Selvam TN56 3 days"` -> instant `create_job` preview (`create_job`).
+- **Casual Meter & Service**: `"TN56 14850 km"`, `"TN56 oil change"` -> `update_vehicle_meter_reading` or `create_maintenance_reading`.
+- **Casual People & Payroll**: `"Client Murugan 9876543210"`, `"Driver Ravi 9876500001"`, `"Ravi advance 1000"`, `"Mani 500 bata"` -> `create_user` or `settle_crew_payout`.
+- **UI Prompt Edit & Confirmation Card Edit**:
+  - Click **Edit** (`Pencil`) on any sent chat message or voice transcript to load it back into the prompt box (`Edit & Send`), or tap any **Quick Fill** chip to prefill and adjust values before sending.
+  - Inside any non-destructive **Orange Confirmation Card**, click **Edit Details** / **Edit** to adjust fields (Amount, Title, Payment Mode, Vehicle, Dates, Units, Status, etc.) directly and call `POST /api/ai/actions/{proposalId}/revise` with full server-side RBAC, validation, and fresh confirmation token before saving.

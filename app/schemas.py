@@ -114,19 +114,33 @@ class AiMeterExtractRequest(BaseModel):
     vehicle_hint: str | None = Field(default=None, max_length=80)
     mime_type: str = Field(default="image/jpeg", max_length=60)
     image_base64: str = Field(..., min_length=16)
+    raw_ocr_text: str | None = Field(default=None, max_length=6000)
     allow_failover: bool | None = None
 
 
 class AiMeterExtractionResponse(BaseModel):
-    meter_type: Literal["hour_meter", "odometer", "fuel_gauge", "expense_bill", "unknown"] = "unknown"
+    meter_type: Literal["hour_meter", "odometer", "fuel_gauge", "expense_bill", "driver_license", "unknown"] = "unknown"
+    document_title: str | None = None
     reading_value: float | None = None
     unit: str | None = None
     confidence: float = 0.0
     vehicle_hint: str | None = None
     bill_amount: float | None = None
+    subtotal_amount: float | None = None
+    tax_amount: float | None = None
     vendor_name: str | None = None
+    bill_number: str | None = None
     bill_date: str | None = None
+    payment_mode: str | None = None
     category_hint: str | None = None
+    fuel_liters: float | None = None
+    price_per_liter: float | None = None
+    maintenance_type_hint: str | None = None
+    next_service_reading: float | None = None
+    driver_name: str | None = None
+    license_no: str | None = None
+    license_expiry_date: str | None = None
+    line_items: list[str] = Field(default_factory=list)
     detected_text: str = ""
     warnings: list[str] = Field(default_factory=list)
     injection_detected: bool = False

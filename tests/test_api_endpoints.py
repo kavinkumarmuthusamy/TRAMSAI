@@ -182,3 +182,110 @@ def test_wakeup_ping_health_and_internal_warmup_probe(tmp_path: Path) -> None:
     assert probe_body["active_provider_key"] == "gemini"
     assert probe_body["probe_reply"]
 
+
+class _WeakVisionGemini(FakeTestProvider):
+    provider_key = "gemini"
+    display_name = "Google Gemini"
+
+    async def extract_meter_json(self, *, instruction_prompt: str, mime_type: str, image_base64: str):
+        return (
+            {"meter_type": "unknown", "reading_value": None, "confidence": 0.2, "detected_text": ""},
+            AiUsageMetrics(provider_key="gemini", model_name="gemini-test", total_tokens=40),
+        )
+
+
+class _RichVisionOpenAI(FakeTestProvider):
+    provider_key = "openai"
+    display_name = "OpenAI (ChatGPT)"
+
+    @property
+    def model_name(self) -> str:
+        return "gpt-4o-mini-test"
+
+    async def extract_meter_json(self, *, instruction_prompt: str, mime_type: str, image_base64: str):
+        return (
+            {
+                "meter_type": "expense_bill",
+                "bill_amount": 4500.0,
+                "unit": "INR",
+                "confidence": 0.92,
+                "vendor_name": "Bharat Petroleum",
+                "bill_date": "2026-12-26",
+                "detected_text": "Bharat Petroleum Inv No: BP-909 TN561234 Diesel 45.0 L UPI Total Rs. 4500",
+                "warnings": [],
+            },
+            AiUsageMetrics(provider_key="openai", model_name=self.model_name, prompt_tokens=110, completion_tokens=40, total_tokens=150),
+        )
+
+
+def test_ocr_max_data_local_first_and_unknown_escalates_to_other_vision_ais(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+        ALLOW_PROVIDER_FAILOVER=True,
+    )
+    app = create_app(
+        settings_override=settings,
+        extra_providers={
+            "gemini": _WeakVisionGemini(),
+            "openai": _RichVisionOpenAI(),
+        },
+    )
+    client = TestClient(app)
+    img_b64 = base64.b64encode(b"\xff\xd8\xff\xe0dummy-jpeg").decode("ascii")
+
+    # 1. Local TRAMS OCR understands detailed fuel receipt -> 0 cloud tokens, max fields extracted
+    local_resp = client.post(
+        "/api/v1/ocr/meter",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "expected_kind": "auto",
+            "mime_type": "image/jpeg",
+            "image_base64": img_b64,
+            "raw_ocr_text": (
+                "IndianOil Fuel Station\n"
+                "Bill No: IOC-8841\n"
+                "Date: 26/12/2026\n"
+                "Vehicle: TN36AB8461\n"
+                "Diesel Qty: 40.5 L Rate: 94.00\n"
+                "GST: 210.00\n"
+                "Grand Total: Rs. 3807.00\n"
+                "Paid via UPI"
+            ),
+        },
+    )
+    assert local_resp.status_code == 200
+    loc = local_resp.json()
+    assert loc["meter_type"] == "expense_bill"
+    assert loc["bill_amount"] == 3807.0
+    assert loc["fuel_liters"] == 40.5
+    assert loc["price_per_liter"] == 94.0
+    assert loc["tax_amount"] == 210.0
+    assert loc["bill_number"] == "IOC-8841"
+    assert loc["bill_date"] == "2026-12-26"
+    assert loc["vendor_name"] == "IndianOil"
+    assert loc["payment_mode"] == "UPI"
+    assert loc["vehicle_hint"] == "TN36AB8461"
+    assert loc["category_hint"] == "Fuel"
+    assert loc["usage"]["provider_key"] == "local-ocr"
+    assert loc["usage"]["total_tokens"] == 0
+
+    # 2. When local OCR & primary Gemini cannot understand photo -> escalates to OpenAI & merges missing fields
+    escalated_resp = client.post(
+        "/api/v1/ocr/meter",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={"expected_kind": "expense_bill", "mime_type": "image/jpeg", "image_base64": img_b64},
+    )
+    assert escalated_resp.status_code == 200
+    esc = escalated_resp.json()
+    assert esc["meter_type"] == "expense_bill"
+    assert esc["bill_amount"] == 4500.0
+    assert esc["bill_number"] == "BP-909"
+    assert esc["fuel_liters"] == 45.0
+    assert esc["payment_mode"] == "UPI"
+    assert esc["vehicle_hint"] == "TN561234"
+    assert esc["usage"]["provider_key"] == "openai"
+    assert esc["fallback_notice"] is not None and "OpenAI" in esc["fallback_notice"]
+

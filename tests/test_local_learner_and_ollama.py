@@ -1163,3 +1163,327 @@ def test_audit_fixes_tanglish_mani_ratecard_format_and_local_ops_training(tmp_pa
     assert tr_fmt.status_code == 200
     assert "Zero-Token Local Calls:** 18" in tr_fmt.json()["reply"]
     assert cloud_stub.calls == 0
+
+
+def test_zero_token_calculations_formulas_routing_and_formatting(tmp_path: Path) -> None:
+    """Maintenance, Expense, Salary pro-ration, and Profit calculations execute with 0 cloud tokens."""
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    tools = [
+        {"name": "get_salary_calculation", "description": "Salary calc", "is_write": False, "is_destructive": False, "menu_key": "financials", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_expense_and_profit_calculation", "description": "Expense & profit calc", "is_write": False, "is_destructive": False, "menu_key": "expenses", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_maintenance_due_calculation", "description": "Maintenance due calc", "is_write": False, "is_destructive": False, "menu_key": "maintenance", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+    ]
+
+    # 1. Standalone 0-token formulas (no DB call required)
+    formula_cases = (
+        (
+            "Calculate monthly 30000 with 5 daily days at 800 rate and 500 bata 1000 advance",
+            ("trams-inbuilt-calculator", "₹25,000.00", "₹4,000.00", "₹28,500.00"),
+        ),
+        (
+            "Calculate maintenance due current 14850 next 15000",
+            ("trams-inbuilt-calculator", "150", "Due Soon"),
+        ),
+        (
+            "Calculate profit revenue 25000 expense 6500 salary 3000",
+            ("trams-inbuilt-calculator", "₹15,500.00", "62.0%"),
+        ),
+        (
+            "Calculate cost 5 hours rate 1200 waiting 2 hours 200",
+            ("trams-inbuilt-calculator", "₹6,000.00", "₹400.00", "₹6,400.00"),
+        ),
+    )
+    for prompt, expected_tokens in formula_cases:
+        r = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "final_answer"
+        assert body["usage"]["model_name"] == expected_tokens[0]
+        assert body["usage"]["total_tokens"] == 0
+        for fragment in expected_tokens[1:]:
+            assert fragment in body["reply"]
+
+    # 2. Live PostgreSQL calculation routing (0 cloud tokens)
+    routing_cases = (
+        ("Calculate Ravi salary for dec 2026", "get_salary_calculation", "staffName", "Ravi"),
+        ("TN56 maintenance due calculation", "get_maintenance_due_calculation", "vehicleNumber", "TN56"),
+        ("Calculate expense and net profit this month", "get_expense_and_profit_calculation", "fromDate", "2026-12-01"),
+    )
+    for prompt, exp_tool, check_key, check_val in routing_cases:
+        r = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert r.status_code == 200
+        tc = r.json()["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool
+        assert tc["arguments"].get(check_key) == check_val
+
+    # 3. Local 0-token formatters for all 4 calculation CalcTypes
+    fmt_cases = (
+        (
+            "get_salary_calculation",
+            '{"CalcType":"salary_calculation","UserId":5,"UserName":"Ravi","Year":2026,"Month":12,"DaysInMonth":31,"MonthlyFixedBase":31000,"DailyWageOverrideDays":5,"EffectiveMonthlyDays":26,"ProratedMonthlyPay":26000,"DailyWageEarned":4000,"OtherJobWagesEarned":0,"BataTotal":500,"GrossCalculatedPay":30500,"SalaryPaid":10000,"BonusPaid":0,"IncentivesPaid":0,"NetDeductions":500,"NetBalanceDue":20000,"UnsettledJobsCount":1,"UnsettledPendingAmount":1200}',
+            ("Salary Calculation — Ravi", "₹26,000.00", "₹20,000.00"),
+        ),
+        (
+            "get_salary_calculation",
+            '{"CalcType":"fleet_salary_calculation","Year":2026,"Month":12,"StaffCount":2,"TotalEarnedWages":45000,"TotalPaidSalaryAndBonuses":20000,"TotalIncentives":1000,"TotalDeductions":500,"TotalUnsettledJobWages":24500,"Items":[{"DriverName":"Ravi","TotalEarnedWages":30000,"TotalPaidSalaryAndBonuses":15000,"TotalDeductions":500}]}',
+            ("Fleet Payroll Calculation", "₹45,000.00", "Ravi"),
+        ),
+        (
+            "get_expense_and_profit_calculation",
+            '{"CalcType":"expense_and_profit_calculation","VehicleNumber":"TN561234","ExpenseCount":3,"TotalExpenseAmount":4200,"FuelExpenseTotal":1800,"MaintenanceExpenseTotal":2400,"OtherExpenseTotal":0,"TotalJobRevenue":15000,"TotalCollectedPayments":12000,"PendingReceivables":3000,"CrewPayrollNetPaid":2000,"NetOperatingProfit":8800,"ByCategory":[{"Category":"Maintenance","Total":2400}]}',
+            ("TN561234", "₹4,200.00", "₹8,800.00"),
+        ),
+        (
+            "get_maintenance_due_calculation",
+            '{"CalcType":"maintenance_due_calculation","TotalMaintenanceRecords":1,"OverdueCount":1,"DueSoonCount":0,"TotalMaintenanceExpenseCost":2400,"Items":[{"AssetLabel":"TN561234","MaintenanceName":"Engine Service","AlertStatus":"OVERDUE","CurrentMeter":14000,"NextServiceReading":13500,"RemainingUnits":-500}]}',
+            ("OVERDUE", "-500 left", "₹2,400.00"),
+        ),
+    )
+    for tool_name, output_json, expected_frags in fmt_cases:
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": "calculate",
+                "preferred_provider": "local-inbuilt",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+                "tool_round_outputs": [
+                    {
+                        "call_id": "local_inbuilt_1",
+                        "tool_name": tool_name,
+                        "succeeded": True,
+                        "output_json": output_json,
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 200
+        reply = resp.json()["reply"]
+        for frag in expected_frags:
+            assert frag in reply
+
+    assert cloud_stub.calls == 0
+
+
+def test_unified_cross_table_report_routing_filters_and_formatting(tmp_path: Path) -> None:
+    """Joined cross-table report routing with particular filters & formatting runs at 0 cloud tokens."""
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    tools = [
+        {"name": "query_unified_report", "description": "Joined report", "is_write": False, "is_destructive": False, "menu_key": "reports", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_reports_summary", "description": "Summary report", "is_write": False, "is_destructive": False, "menu_key": "reports", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_ai_training_report", "description": "AI training report", "is_write": False, "is_destructive": False, "menu_key": "ai_usage", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+    ]
+
+    # 1. Cross-table multi-filter prompts route cleanly to query_unified_report
+    joined_cases = (
+        (
+            "Full joined report for TN56 tractor kalappai implement dec 2026",
+            {
+                "reportType": "comprehensive",
+                "vehicleNumber": "TN56",
+                "vehicleTypeName": "Tractor",
+                "implementCategory": "kalappai",
+                "fromDate": "2026-12-01",
+                "toDate": "2026-12-31",
+            },
+        ),
+        (
+            "Show unpaid jobs report for client Murugan driver Ravi UPI by client",
+            {
+                "reportType": "unpaid",
+                "groupBy": "client",
+                "customerName": "Murugan",
+                "crewName": "Ravi",
+                "paymentStatus": "unpaid",
+                "paymentMode": "UPI",
+            },
+        ),
+        (
+            "Custom vehicle wise profit and maintenance report from 2026-12-01 to 2026-12-26",
+            {
+                "reportType": "profit",
+                "groupBy": "vehicle",
+                "fromDate": "2026-12-01",
+                "toDate": "2026-12-26",
+            },
+        ),
+        (
+            "Implement wise report for 5KA001",
+            {
+                "reportType": "implement",
+                "groupBy": "implement",
+                "implementName": "5KA001",
+            },
+        ),
+    )
+    for prompt, expected_args in joined_cases:
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert resp.status_code == 200
+        tc = resp.json()["tool_calls"][0]
+        assert tc["tool_name"] == "query_unified_report", f"{prompt} -> {tc}"
+        for k, v in expected_args.items():
+            assert tc["arguments"].get(k) == v, f"{prompt}: {k} expected {v}, got {tc['arguments']}"
+
+    # 2. Legacy simple single-report phrases still keep existing shortcuts
+    for prompt, exp_tool in (("financial report", "get_reports_summary"), ("ai training report", "get_ai_training_report")):
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["tool_calls"][0]["tool_name"] == exp_tool
+
+    # 3. Local 0-token formatter renders unified joined report sections & totals
+    fmt_resp = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "joined report",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-26",
+            "permitted_tools": tools,
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "query_unified_report",
+                    "succeeded": True,
+                    "output_json": (
+                        '{"CalcType":"unified_cross_table_report","ReportType":"comprehensive","GroupBy":"vehicle","Scope":"Alpha Transport",'
+                        '"AppliedFilters":{"Vehicle":"TN561234","ImplementCategory":"kalappai"},'
+                        '"Totals":{"TotalJobsCount":2,"UnpaidJobsCount":1,"TotalExpensesCount":2,"TotalMaintenanceCount":1,"OverdueMaintenanceCount":1,'
+                        '"TotalPayrollTalliesCount":1,"TotalBilled":22000,"TotalCollected":14000,"TotalPendingBalance":8000,"TotalExpenses":4200,"TotalPayrollPaid":1700,"NetOperatingProfit":16100},'
+                        '"GroupedSummaries":[{"GroupKey":"TN561234","JobsCount":1,"TotalBilled":12000,"PendingBalance":8000,"TotalExpenses":4200,"MaintenanceCount":1,"NetAmount":7800}],'
+                        '"JobRows":[{"JobKey":"JOB-6001","JobStartDate":"2026-12-24","CustomerName":"Selvam Farms","Vehicles":["TN561234"],"Implements":["5 kalappai"],"CrewMembers":["Ravi Driver (Driver)"],"TotalAmount":12000,"BalanceAmount":8000}],'
+                        '"ExpenseRows":[{"ExpenseDate":"2026-12-24","Title":"Tractor Oil Change","CategoryName":"Maintenance","VehicleNumber":"TN561234","PaymentMode":"UPI","Amount":2400}],'
+                        '"MaintenanceRows":[{"ServiceDate":"2026-12-24","AssetLabel":"TN561234","MaintenanceTypeName":"Oil Change","AlertStatus":"OVERDUE","LinkedExpenseCost":2400}],'
+                        '"PayrollRows":[{"StaffName":"Ravi Driver","RoleName":"Driver","TransactionType":"Salary","Amount":1500,"JobKey":"JOB-6001"}]}'
+                    ),
+                }
+            ],
+        },
+    )
+    assert fmt_resp.status_code == 200
+    txt = fmt_resp.json()["reply"]
+    assert "Alpha Transport" in txt
+    assert "₹22,000.00" in txt
+    assert "₹16,100.00" in txt
+    assert "JOB-6001" in txt
+    assert "Tractor Oil Change" in txt
+    assert "OVERDUE" in txt
+    assert "Ravi Driver" in txt
+    assert cloud_stub.calls == 0
+
+
+def test_normal_people_casual_shorthand_entries_and_queries_zero_token(tmp_path: Path) -> None:
+    """Everyday casual user entries & questions work instantaneously without formal command verbs."""
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    tools = [
+        {"name": "create_expense", "description": "Add expense", "is_write": True, "is_destructive": False, "menu_key": "expenses", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "record_job_payment", "description": "Record payment", "is_write": True, "is_destructive": False, "menu_key": "job_payments", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "settle_crew_payout", "description": "Crew payout", "is_write": True, "is_destructive": False, "menu_key": "financials", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_job", "description": "Create job", "is_write": True, "is_destructive": False, "menu_key": "jobs", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_maintenance_reading", "description": "Add maintenance", "is_write": True, "is_destructive": False, "menu_key": "maintenance", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "update_vehicle_meter_reading", "description": "Update meter", "is_write": True, "is_destructive": False, "menu_key": "vehicles", "required_action": "Edit", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_user", "description": "Add user", "is_write": True, "is_destructive": False, "menu_key": "settings", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_client_details", "description": "Client details", "is_write": False, "is_destructive": False, "menu_key": "jobs", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_expenses", "description": "Search expenses", "is_write": False, "is_destructive": False, "menu_key": "expenses", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+    ]
+
+    casual_cases = (
+        ("Diesel 2500 TN56 UPI", "create_expense", {"title": "Diesel", "amount": 2500, "paymentMode": "UPI", "vehicleNumber": "TN56"}),
+        ("Toll 350 cash", "create_expense", {"title": "Toll", "amount": 350, "paymentMode": "Cash"}),
+        ("TN56 oil 800 cash", "create_expense", {"title": "Engine Oil", "amount": 800, "paymentMode": "Cash", "vehicleNumber": "TN56"}),
+        ("Murugan 5000 kodutharu UPI", "record_job_payment", {"customerName": "Murugan", "collectedAmount": 5000, "paymentType": "UPI"}),
+        ("Ravi advance 1000", "settle_crew_payout", {"crewName": "Ravi", "amount": 1000, "transactionType": "Withdrawal"}),
+        ("Murugan TN56 4 hours 1200", "create_job", {"customerName": "Murugan", "vehicleNumber": "TN56", "quantity": 4, "ratePerUnit": 1200}),
+        ("TN56 oil change", "create_maintenance_reading", {"vehicleNumber": "TN56", "maintenanceTypeName": "Oil Change"}),
+        ("TN56 14850 km", "update_vehicle_meter_reading", {"vehicleNumber": "TN56", "readingValue": 14850}),
+        ("Client Murugan 9876543210", "create_user", {"name": "Murugan", "roleName": "Client/Customer", "phoneNo": "9876543210"}),
+        ("Murugan balance evlo?", "get_client_details", {"customerName": "Murugan", "unpaidOnly": True}),
+        ("Diesel expense evlo?", "search_expenses", {"query": "diesel"}),
+    )
+
+    for prompt, exp_tool, exp_args in casual_cases:
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-26",
+                "permitted_tools": tools,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "tool_calls", f"{prompt} -> {data}"
+        tc = data["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool, f"{prompt}: expected {exp_tool}, got {tc}"
+        for k, v in exp_args.items():
+            assert tc["arguments"].get(k) == v, f"{prompt}: {k} expected {v}, got {tc['arguments']}"
+
+    assert cloud_stub.calls == 0

@@ -20,11 +20,26 @@ from app.schemas import (
 _WRITE_TRIGGERS = {
     "add", "create", "new", "insert", "podu", "pannu", "podunga", "save", "set", "record",
     "pay", "settle", "give", "register", "onboard", "enter", "log", "kodunga",
+    "kodutharu", "vandhuchu", "vanthuchu", "vaangiten",
 }
 _READ_CONFLICTS = {
     "list", "show", "view", "get", "search", "find", "display", "all", "count",
-    "summary", "report", "history", "status", "check", "pending", "unsettled",
+    "summary", "report", "reports", "history", "status", "check", "pending", "unsettled",
+    "calculate", "calc", "calculation", "formula", "profit", "loss", "margin",
+    "what", "how", "why", "when", "where", "who", "which", "evlo", "eppadi", "epdi",
+    "yaar", "enna", "due", "overdue", "unpaid", "bakki", "balance", "details", "info",
+    "statement", "outstanding", "receivable", "receivables", "joined", "join", "combined",
 }
+
+
+_EXPENSE_KEYWORDS = {
+    "diesel", "petrol", "fuel", "toll", "expense", "expenses", "selavu", "kharch", "kharcha",
+    "tyre", "tire", "puncture", "repair", "grease", "food", "tea", "snacks", "spare", "oil", "blade",
+}
+
+
+def _has_question_or_read_intent(text: str, words: set[str]) -> bool:
+    return "?" in (text or "") or bool(words & _READ_CONFLICTS)
 
 _USER_ROLE_ALIASES = (
     ("load and unload", "Loader/Unloader"),
@@ -210,11 +225,13 @@ def _try_user_entry(
     role = _detect_user_role(text)
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
     answering_user_prompt = "user / member in trams" in last_assistant
+    has_phone_10 = bool(re.search(r"(?:\+?91[\s-]?)?(?:[6-9]\d{4}[\s-]?\d{5}|[6-9]\d{9})\b", text))
 
     is_user_write = (words & _WRITE_TRIGGERS) and (role is not None or "user" in words or "member" in words or "staff" in words)
-    if (words & _READ_CONFLICTS) and not (words & _WRITE_TRIGGERS):
+    is_casual_user = (role is not None) and has_phone_10 and not _has_question_or_read_intent(text, words)
+    if _has_question_or_read_intent(text, words) and not (words & _WRITE_TRIGGERS):
         return None
-    if not (is_user_write or answering_user_prompt):
+    if not (is_user_write or is_casual_user or answering_user_prompt):
         return None
 
     phone_match = re.search(r"(?:phone|mobile|mob|ph|number|no)?\s*[:=-]?\s*(?:\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5}|[6-9]\d{9})\b", text, re.IGNORECASE)
@@ -275,7 +292,7 @@ def _try_salary_entry(
     permitted: set[str],
     started: float,
 ) -> AiChatTurnResponse | None:
-    if not (words & {"salary", "wage", "wages", "bata", "bonus", "withdrawal", "fine", "payout"}):
+    if not (words & {"salary", "wage", "wages", "bata", "bonus", "withdrawal", "advance", "fine", "payout"}):
         return None
     if (words & _READ_CONFLICTS) and not (words & _WRITE_TRIGGERS):
         return None
@@ -324,7 +341,15 @@ def _try_salary_entry(
         if words & _WRITE_TRIGGERS or "salary / wage rule" in last_assistant:
             return _clarification_resp(_SALARY_CONFIG_PROMPT, lang, started)
 
-    if not (words & _WRITE_TRIGGERS or "salary / wage payout" in last_assistant):
+    casual_payout_kw = bool(words & {"salary", "bata", "bonus", "withdrawal", "advance", "fine"})
+    is_payout_req = bool(
+        (words & _WRITE_TRIGGERS)
+        or (casual_payout_kw and nums and not _has_question_or_read_intent(text, words) and not (words & {"config", "rule", "rules"}))
+        or "salary / wage payout" in last_assistant
+    )
+    if not is_payout_req:
+        return None
+    if _has_question_or_read_intent(text, words) and not (words & _WRITE_TRIGGERS):
         return None
     if "settle_crew_payout" not in permitted:
         return None
@@ -364,18 +389,23 @@ def _try_payment_entry(
 ) -> AiChatTurnResponse | None:
     if "record_job_payment" not in permitted:
         return None
-    if words & {"salary", "wage", "bata", "bonus", "expense", "diesel"}:
+    if words & ({"salary", "wage", "bata", "bonus", "day", "days", "naal", "extend", "location", "completed", "cancelled", "hours", "hrs", "reading", "start", "end"} | _EXPENSE_KEYWORDS):
         return None
-    if (words & _READ_CONFLICTS) and not (words & (_WRITE_TRIGGERS | {"received", "vanthuchu", "collect"})):
+    if _has_question_or_read_intent(req.message or "", words) and not (words & (_WRITE_TRIGGERS | {"received", "vanthuchu", "vandhuchu", "kodutharu", "vaangiten", "collect"})):
         return None
 
     text = req.message or ""
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
-    has_pay_word = bool(words & {"payment", "payments", "collect", "collected", "received", "vanthuchu", "paid"})
+    pay_cue_words = {"payment", "payments", "collect", "collected", "received", "vanthuchu", "vandhuchu", "kodutharu", "vaangiten", "paid", "got", "discount", "upi", "gpay", "phonepe", "paytm", "cash", "cheque"}
+    has_pay_word = bool(words & pay_cue_words)
     job_key_m = re.search(r"\b(JOB-\d+)\b", text, re.IGNORECASE)
     if not (has_pay_word or "job payment in trams" in last_assistant):
         return None
-    if not (words & (_WRITE_TRIGGERS | {"received", "vanthuchu", "collect"}) or (job_key_m and nums) or "job payment in trams" in last_assistant):
+    if not (
+        words & (_WRITE_TRIGGERS | {"received", "vanthuchu", "vandhuchu", "kodutharu", "vaangiten", "collect", "paid", "got"})
+        or (job_key_m and has_pay_word and nums)
+        or "job payment in trams" in last_assistant
+    ):
         return None
 
     without_job = re.sub(r"\bJOB-\d+\b", " ", text, flags=re.IGNORECASE)
@@ -394,7 +424,7 @@ def _try_payment_entry(
     settlement = "Fully_Paid" if words & {"full", "fully", "complete", "completed", "settled", "clear"} else "Partially_Paid"
 
     cust_clean = re.sub(
-        r"\b(?:add|create|record|enter|collect|collected|received|vanthuchu|paid|pay|payment|payments|discount|job|full|fully|partially|partial|cash|upi|gpay|phonepe|paytm|bank|transfer|card|cheque|for|from|to|with|client|customer|ku|aa|podu|pannu|panna|podunga|amount|rs|inr)\b",
+        r"\b(?:add|create|record|enter|collect|collected|received|vanthuchu|vandhuchu|kodutharu|vaangiten|got|paid|pay|payment|payments|discount|job|full|fully|partially|partial|cash|upi|gpay|phonepe|paytm|bank|transfer|card|cheque|for|from|to|with|client|customer|ku|aa|podu|pannu|panna|podunga|amount|rs|inr)\b",
         " ",
         re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?", " ", pay_text),
         flags=re.IGNORECASE,
@@ -432,18 +462,22 @@ def _try_expense_entry(
 ) -> AiChatTurnResponse | None:
     if "create_expense" not in permitted:
         return None
-    if words & {"update", "edit", "change", "maathu", "delete", "remove", "job", "salary", "wage", "payment", "rate"}:
+    raw_words = set(re.findall(r"[a-z0-9_]+", (req.message or "").lower()))
+    if _has_question_or_read_intent(req.message or "", raw_words) and not (words & _WRITE_TRIGGERS):
         return None
-    if words & {"maintenance", "service"} and "expense" not in words and "selavu" not in words and "bill" not in words:
+    if raw_words & {"update", "edit", "change", "maathu", "delete", "remove", "job", "jobs", "salary", "wage", "payment", "payments", "rate"}:
+        return None
+    if raw_words & {"maintenance", "maintance", "service"} and not (raw_words & {"expense", "expenses", "selavu", "bill", "cash", "upi", "gpay", "bank"}):
         return None
 
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
-    exp_keywords = {"diesel", "petrol", "fuel", "toll", "expense", "expenses", "selavu", "kharch", "kharcha", "tyre", "tire", "repair", "grease", "food", "spare"}
+    exp_keywords = _EXPENSE_KEYWORDS
+    positive = [n for n in nums if float(n) > 0]
     is_exp_write = bool((words & _WRITE_TRIGGERS) and (words & exp_keywords))
-    if not (is_exp_write or ("expense in trams" in last_assistant and (words & exp_keywords or nums))):
+    is_casual_exp = bool((raw_words & exp_keywords) and len(positive) == 1 and not _has_question_or_read_intent(req.message or "", words))
+    if not (is_exp_write or is_casual_exp or ("expense in trams" in last_assistant and (words & exp_keywords or nums))):
         return None
 
-    positive = [n for n in nums if float(n) > 0]
     if len(positive) == 1:
         payment_mode = _extract_payment_mode(words)
         if words & {"diesel"}:
@@ -452,9 +486,14 @@ def _try_expense_entry(
             category, title = "Fuel", "Fuel"
         elif "toll" in words:
             category, title = "Toll", "Toll"
-        elif words & {"tyre", "tire", "repair", "grease", "spare"}:
+        elif words & {"tyre", "tire", "puncture"}:
+            category, title = "Maintenance", ("Puncture" if "puncture" in words else "Tyre Repair")
+        elif words & {"repair", "grease", "spare", "blade", "oil"}:
             category = "Maintenance"
-            title = "Tyre Repair" if words & {"tyre", "tire"} else "Repair"
+            title = "Engine Oil" if "oil" in words else ("Implement Blade" if "blade" in words else "Repair")
+        elif words & {"food", "tea", "snacks"}:
+            category = "Food"
+            title = "Tea & Snacks" if words & {"tea", "snacks"} else "Food"
         else:
             category, title = "General", "Expense"
 

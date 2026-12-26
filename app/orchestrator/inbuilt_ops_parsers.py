@@ -141,13 +141,16 @@ def try_job_entry(
         return None
     if words & {"payment", "payments", "rate card", "status"} or ("rate" in words and "card" in words):
         return None
-    if (words & read_conflicts) and not (words & write_triggers):
+    has_q = "?" in (req.message or "") or bool(words & (read_conflicts | {"report", "calculate", "calc", "evlo", "what", "how", "balance", "unpaid"}))
+    if has_q and not (words & write_triggers):
         return None
 
     text = req.message or ""
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
     is_job_write = (words & write_triggers) and bool(words & {"job", "jobs", "rental"})
-    if not (is_job_write or "rental job order in trams" in last_assistant):
+    has_unit_word = bool(words & {"hour", "hours", "hr", "hrs", "day", "days", "acre", "acres", "trip", "trips", "load", "loads", "ton", "tons"})
+    is_casual_job = bool(veh_plate and has_unit_word and not has_q and not (words & {"expense", "diesel", "petrol", "toll", "salary", "maintenance", "service", "oil", "meter"}))
+    if not (is_job_write or is_casual_job or "rental job order in trams" in last_assistant):
         return None
 
     without_veh = re.sub(re.escape(veh_plate), " ", text, flags=re.IGNORECASE) if veh_plate else text
@@ -268,7 +271,8 @@ def try_maintenance_entry(
         return None
     if words & {"expense", "expenses", "selavu", "rate", "salary", "payment"}:
         return None
-    if (words & read_conflicts) and not (words & write_triggers):
+    has_q = "?" in (req.message or "") or bool(words & (read_conflicts | {"calculate", "calc", "due", "overdue", "evlo", "how", "what", "report", "cash", "upi", "gpay", "bank"}))
+    if has_q and not (words & write_triggers):
         return None
 
     text = req.message or ""
@@ -277,7 +281,8 @@ def try_maintenance_entry(
         words & {"maintenance", "maintance", "maintainance", "maintaince", "oil"}
         or ("service" in words and bool(words & {"reading", "recode", "record", "log"} | write_triggers))
     )
-    if not ((has_maint_kw and bool(words & write_triggers)) or "maintenance record in trams" in last_assistant or "maintenance reading in trams" in last_assistant):
+    is_casual_maint = bool((veh_plate or bool(re.search(r"\b(IMP-\d+|kalappai|rotator)\b", text, re.IGNORECASE))) and has_maint_kw and not has_q)
+    if not ((has_maint_kw and bool(words & write_triggers)) or is_casual_maint or "maintenance record in trams" in last_assistant or "maintenance reading in trams" in last_assistant):
         return None
 
     low = text.lower()

@@ -24,7 +24,7 @@ _STOP_WORDS = {
     "that", "this", "what", "how", "much", "ku", "aa", "la", "da", "paa", "panna", "pannu",
 }
 _VEHICLE_RE = re.compile(
-    r"\b(?!(?:rs|in|to|on|of|at|by|no|pm|am)\b)([A-Z]{2}(?:\s*-?\s*\d{1,2}\s*[A-Z]{1,3}\s*\d{1,4}|\s*-?\s*\d{2}\s+\d{3,4}|-?\d{2,6}))\b",
+    r"\b(?!(?:rs|in|to|on|of|at|by|no|pm|am)\b)([A-Z]{2}(?:\s*-?\s*\d{1,2}(?:[A-Z]{1,3}|\s+(?!(?:oil|gas|tea|tax|fee|km|kms|hr|hrs|rs|la|ku|da|aa|pa|for|add|pay|new|old|per|one|two|day|job|tip|ton|bag)\b)[A-Z]{1,2})\s*-?\s*\d{1,4}|\s*-?\s*\d{2}\s+\d{3,4}|-?\d{2,6}))\b",
     re.IGNORECASE,
 )
 _ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
@@ -375,6 +375,10 @@ _TOOL_LABELS = {
     "get_reports_summary": "Report Summary",
     "get_client_details": "Client Details & Statement",
     "get_ai_training_report": "AI Training & Usage Report",
+    "get_salary_calculation": "Salary & Payroll Calculation",
+    "get_expense_and_profit_calculation": "Expense & Profit Calculation",
+    "get_maintenance_due_calculation": "Maintenance Service Calculation",
+    "query_unified_report": "Joined Cross-Table Report",
 }
 
 
@@ -703,6 +707,184 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
             for idx, rr in enumerate(recent_rules[:6], start=1):
                 if isinstance(rr, dict):
                     lines.append(f"{idx}. \"{_CiRow(rr).get('UserPrompt')}\"")
+        return "\n".join(lines)
+
+    # Handle Calculation Tool Outputs (Salary, Expense & Profit, Maintenance Due)
+    calc_type = ci.get("CalcType")
+    if calc_type == "salary_calculation":
+        lines = [
+            f"**Salary Calculation — {ci.get('UserName') or 'Staff'} ({ci.get('Year')}-{int(ci.get('Month') or 1):02d})**",
+            f"- **Monthly Base Pro-ration:** `{_fmt_inr(ci.get('MonthlyFixedBase') or 0)} × ({ci.get('EffectiveMonthlyDays') or 0}/{ci.get('DaysInMonth') or 30} days)` = **{_fmt_inr(ci.get('ProratedMonthlyPay') or 0)}** *(Daily Override Days: {ci.get('DailyWageOverrideDays') or 0})*",
+            f"- **Daily & Job Wages:** Daily {_fmt_inr(ci.get('DailyWageEarned') or 0)} + Other Jobs {_fmt_inr(ci.get('OtherJobWagesEarned') or 0)} + Bata {_fmt_inr(ci.get('BataTotal') or 0)}",
+            f"- **Gross Calculated Pay:** **{_fmt_inr(ci.get('GrossCalculatedPay') or 0)}**",
+            f"- **Payouts & Deductions:** Salary {_fmt_inr(ci.get('SalaryPaid') or 0)} | Bonus {_fmt_inr(ci.get('BonusPaid') or 0)} | Incentives {_fmt_inr(ci.get('IncentivesPaid') or 0)} | Withdrawals/Fines -{_fmt_inr(ci.get('NetDeductions') or 0)}",
+            f"- **Net Balance Due:** **{_fmt_inr(ci.get('NetBalanceDue') or 0)}** *(Unsettled Jobs: {ci.get('UnsettledJobsCount') or 0}, {_fmt_inr(ci.get('UnsettledPendingAmount') or 0)})*",
+        ]
+        return "\n".join(lines)
+
+    if calc_type == "fleet_salary_calculation":
+        lines = [
+            f"**Fleet Payroll Calculation ({ci.get('Year')}-{int(ci.get('Month') or 1):02d}, {ci.get('StaffCount') or 0} staff)**",
+            f"- **Total Earned Wages:** {_fmt_inr(ci.get('TotalEarnedWages') or 0)} | **Paid Salary & Bonus:** {_fmt_inr(ci.get('TotalPaidSalaryAndBonuses') or 0)}",
+            f"- **Total Incentives:** {_fmt_inr(ci.get('TotalIncentives') or 0)} | **Total Deductions:** -{_fmt_inr(ci.get('TotalDeductions') or 0)} | **Unsettled Pending:** **{_fmt_inr(ci.get('TotalUnsettledJobWages') or 0)}**",
+        ]
+        for idx, row in enumerate((ci.get("Items") or [])[:12], start=1):
+            if isinstance(row, dict):
+                r = _CiRow(row)
+                lines.append(f"{idx}. **{r.get('DriverName') or 'Staff'}** — Earned: {_fmt_inr(r.get('TotalEarnedWages') or 0)} | Paid: {_fmt_inr(r.get('TotalPaidSalaryAndBonuses') or 0)} | Deducted: {_fmt_inr(r.get('TotalDeductions') or 0)}")
+        return "\n".join(lines)
+
+    if calc_type == "expense_and_profit_calculation":
+        scope = ci.get("VehicleNumber") or "All Fleet & General"
+        lines = [
+            f"**Expense & Profit Calculation ({scope})** — {ci.get('ExpenseCount') or 0} expense(s)",
+            f"- **Total Expenses:** **{_fmt_inr(ci.get('TotalExpenseAmount') or 0)}** (Fuel: {_fmt_inr(ci.get('FuelExpenseTotal') or 0)} | Maintenance/Repair: {_fmt_inr(ci.get('MaintenanceExpenseTotal') or 0)} | Other: {_fmt_inr(ci.get('OtherExpenseTotal') or 0)})",
+        ]
+        if ci.get("TotalJobRevenue") is not None:
+            lines.append(f"- **Job Revenue:** {_fmt_inr(ci.get('TotalJobRevenue') or 0)} | **Collected:** {_fmt_inr(ci.get('TotalCollectedPayments') or 0)} | **Receivable:** {_fmt_inr(ci.get('PendingReceivables') or 0)}")
+        if ci.get("CrewPayrollNetPaid") is not None:
+            lines.append(f"- **Crew Payroll Net Paid:** {_fmt_inr(ci.get('CrewPayrollNetPaid') or 0)}")
+        if ci.get("NetOperatingProfit") is not None:
+            lines.append(f"- **Net Operating Profit:** **{_fmt_inr(ci.get('NetOperatingProfit') or 0)}**")
+        cats = ci.get("ByCategory")
+        if isinstance(cats, list) and cats:
+            cat_parts = [f"{_CiRow(c).get('Category')}: {_fmt_inr(_CiRow(c).get('Total') or 0)}" for c in cats[:6] if isinstance(c, dict)]
+            if cat_parts:
+                lines.append("- **By Category:** " + " | ".join(cat_parts))
+        return "\n".join(lines)
+
+    if calc_type == "maintenance_due_calculation":
+        lines = [
+            f"**Maintenance & Service Interval Calculation ({ci.get('TotalMaintenanceRecords') or 0} records)**",
+            f"- **Overdue:** {ci.get('OverdueCount') or 0} | **Due Soon (<=250):** {ci.get('DueSoonCount') or 0}" + (f" | **Maintenance Spend:** {_fmt_inr(ci.get('TotalMaintenanceExpenseCost') or 0)}" if ci.get("TotalMaintenanceExpenseCost") is not None else ""),
+        ]
+        for idx, row in enumerate((ci.get("Items") or [])[:12], start=1):
+            if isinstance(row, dict):
+                r = _CiRow(row)
+                rem = r.get("RemainingUnits")
+                rem_txt = f"{rem} left" if rem is not None else "Meter n/a"
+                lines.append(f"{idx}. **{r.get('AssetLabel')}** ({r.get('MaintenanceName')}) — {r.get('AlertStatus')} | Current: {r.get('CurrentMeter') or '-'} → Next: {r.get('NextServiceReading')} ({rem_txt})")
+        return "\n".join(lines)
+
+    if calc_type == "unified_cross_table_report":
+        tot_raw = ci.get("Totals") or {}
+        tot = _CiRow(tot_raw) if isinstance(tot_raw, dict) else _CiRow({})
+        rep_title = str(ci.get("ReportType") or "comprehensive").replace("_", " ").title()
+        grp_lbl = str(ci.get("GroupBy") or "none")
+        scope_lbl = ci.get("Scope") or "Organization"
+        lines = [f"**Joined {rep_title} Report — {scope_lbl}**" + (f" *(Grouped by: {grp_lbl})*" if grp_lbl != "none" else "")]
+
+        af = ci.get("AppliedFilters")
+        if isinstance(af, dict) and af:
+            f_parts = [f"{fk}: `{fv}`" for fk, fv in af.items() if fv]
+            if f_parts:
+                lines.append("- **Applied Filters:** " + " | ".join(f_parts))
+
+        kpi_parts = [
+            f"Jobs: **{tot.get('TotalJobsCount') or 0}**" + (f" (Unpaid: {tot.get('UnpaidJobsCount') or 0})" if tot.get("UnpaidJobsCount") else ""),
+            f"Expenses: **{tot.get('TotalExpensesCount') or 0}**",
+            f"Maintenance: **{tot.get('TotalMaintenanceCount') or 0}**" + (f" (Overdue: {tot.get('OverdueMaintenanceCount') or 0})" if tot.get("OverdueMaintenanceCount") else ""),
+        ]
+        if tot.get("TotalPayrollTalliesCount"):
+            kpi_parts.append(f"Payroll Tallies: **{tot.get('TotalPayrollTalliesCount')}**")
+        lines.append("- **Joined Records:** " + " | ".join(kpi_parts))
+
+        fin_parts = []
+        if tot.get("TotalBilled") is not None:
+            fin_parts.append(f"Billed: **{_fmt_inr(tot.get('TotalBilled') or 0)}**")
+        if tot.get("TotalCollected") is not None:
+            fin_parts.append(f"Collected: **{_fmt_inr(tot.get('TotalCollected') or 0)}**")
+        if tot.get("TotalPendingBalance") is not None:
+            fin_parts.append(f"Pending: **{_fmt_inr(tot.get('TotalPendingBalance') or 0)}**")
+        if tot.get("TotalExpenses") is not None:
+            fin_parts.append(f"Expenses: **{_fmt_inr(tot.get('TotalExpenses') or 0)}**")
+        if tot.get("TotalPayrollPaid") is not None:
+            fin_parts.append(f"Payroll Paid: **{_fmt_inr(tot.get('TotalPayrollPaid') or 0)}**")
+        if tot.get("NetOperatingProfit") is not None:
+            fin_parts.append(f"Net Profit: **{_fmt_inr(tot.get('NetOperatingProfit') or 0)}**")
+        if fin_parts:
+            lines.append("- **Financial Summary:** " + " | ".join(fin_parts))
+
+        groups = ci.get("GroupedSummaries")
+        if isinstance(groups, list) and groups:
+            lines.append("\n**Grouped Cross-Table Breakdown:**")
+            for idx, g_raw in enumerate(groups[:10], start=1):
+                if not isinstance(g_raw, dict):
+                    continue
+                g = _CiRow(g_raw)
+                g_bits = []
+                if g.get("JobsCount"):
+                    g_bits.append(f"Jobs: {g.get('JobsCount')}")
+                if g.get("TotalBilled") is not None:
+                    g_bits.append(f"Billed {_fmt_inr(g.get('TotalBilled') or 0)}")
+                if g.get("PendingBalance"):
+                    g_bits.append(f"Balance {_fmt_inr(g.get('PendingBalance') or 0)}")
+                if g.get("TotalExpenses") is not None:
+                    g_bits.append(f"Exp {_fmt_inr(g.get('TotalExpenses') or 0)}")
+                if g.get("MaintenanceCount"):
+                    g_bits.append(f"Maint: {g.get('MaintenanceCount')}")
+                if g.get("TotalPayrollPaid") is not None:
+                    g_bits.append(f"Payroll {_fmt_inr(g.get('TotalPayrollPaid') or 0)}")
+                if g.get("NetAmount") is not None:
+                    g_bits.append(f"Net {_fmt_inr(g.get('NetAmount') or 0)}")
+                lines.append(f"{idx}. **{g.get('GroupKey')}** — " + " | ".join(g_bits))
+
+        job_rows = ci.get("JobRows")
+        if isinstance(job_rows, list) and job_rows:
+            lines.append("\n**Jobs & Operations (Joined):**")
+            for idx, j_raw in enumerate(job_rows[:8], start=1):
+                if not isinstance(j_raw, dict):
+                    continue
+                j = _CiRow(j_raw)
+                vehs = ", ".join(j.get("Vehicles") or []) or "-"
+                imps = ", ".join(j.get("Implements") or [])
+                crew = ", ".join(j.get("CrewMembers") or [])
+                asset_txt = vehs + (f" + {imps}" if imps else "")
+                bal_txt = f" | Bal: {_fmt_inr(j.get('BalanceAmount') or 0)}" if j.get("BalanceAmount") is not None else ""
+                lines.append(
+                    f"{idx}. **{j.get('JobKey')}** ({j.get('JobStartDate')}) — {j.get('CustomerName')} | {asset_txt}"
+                    + (f" | Crew: {crew}" if crew else "")
+                    + f" | Amt: {_fmt_inr(j.get('TotalAmount') or 0)}{bal_txt}"
+                )
+
+        exp_rows = ci.get("ExpenseRows")
+        if isinstance(exp_rows, list) and exp_rows:
+            lines.append("\n**Expenses (Joined):**")
+            for idx, e_raw in enumerate(exp_rows[:8], start=1):
+                if not isinstance(e_raw, dict):
+                    continue
+                e = _CiRow(e_raw)
+                asset = e.get("VehicleNumber") or e.get("ImplementName") or "General"
+                lines.append(
+                    f"{idx}. **{e.get('Title')}** ({e.get('ExpenseDate')}) — {e.get('CategoryName')} | {asset} | {e.get('PaymentMode')} | {_fmt_inr(e.get('Amount') or 0)}"
+                )
+
+        maint_rows = ci.get("MaintenanceRows")
+        if isinstance(maint_rows, list) and maint_rows:
+            lines.append("\n**Maintenance (Joined):**")
+            for idx, m_raw in enumerate(maint_rows[:6], start=1):
+                if not isinstance(m_raw, dict):
+                    continue
+                m = _CiRow(m_raw)
+                lines.append(
+                    f"{idx}. **{m.get('AssetLabel')}** — {m.get('MaintenanceTypeName')} ({m.get('ServiceDate')}) | {m.get('AlertStatus')}"
+                    + (f" | Spend: {_fmt_inr(m.get('LinkedExpenseCost') or 0)}" if m.get("LinkedExpenseCost") else "")
+                )
+
+        pay_rows = ci.get("PayrollRows")
+        if isinstance(pay_rows, list) and pay_rows:
+            lines.append("\n**Payroll Tallies (Joined):**")
+            for idx, p_raw in enumerate(pay_rows[:6], start=1):
+                if not isinstance(p_raw, dict):
+                    continue
+                p = _CiRow(p_raw)
+                lines.append(
+                    f"{idx}. **{p.get('StaffName')}** ({p.get('RoleName')}) — {p.get('TransactionType')} {_fmt_inr(p.get('Amount') or 0)}"
+                    + (f" | {p.get('JobKey')}" if p.get("JobKey") else "")
+                )
+
+        if not any([job_rows, exp_rows, maint_rows, pay_rows, groups]):
+            lines.append("\n_No matching records found across the joined tables for these filters._")
         return "\n".join(lines)
 
     items = ci.get("Items")
