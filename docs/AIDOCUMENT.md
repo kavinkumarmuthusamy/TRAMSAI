@@ -1,7 +1,7 @@
-# TRAMS AI — System Design, Colorful Flowcharts & Architecture Guide (`AIDOCUMENT`)
+# TRAMS AI — System Design, Flowcharts & Architecture Guide (`AIDOCUMENT`)
 
-**Document Version:** `2.0` *(Synced with Implemented Codebase)*  
-**Last Updated:** `2026-12-26`  
+**Document Version:** `3.0` *(Synced with Implemented Codebase)*  
+**Last Updated:** `2026-12-28`  
 **Stack Covered:** `TRAMSUI` (`React + TypeScript + Vite`) ↔ `TRAMSAPI` (`.NET 10 Clean Architecture` + `PostgreSQL` + `Cloudinary`) ↔ `TRAMSAI` (`Python FastAPI`)  
 
 > [!IMPORTANT]
@@ -10,20 +10,28 @@
 ---
 
 ## Table of Contents
-1. [Visual Architecture Overview (Color-Coded Flow)](#1-visual-architecture-overview-color-coded-flow)
-2. [Local-First Token Saving & AI Decision Flowchart](#2-local-first-token-saving--ai-decision-flowchart)
-3. [End-to-End Chat, Teaching & Zero-Token Replay Sequence](#3-end-to-end-chat-teaching--zero-token-replay-sequence)
-4. [Safe Write Confirmation & Meter OCR Flowchart](#4-safe-write-confirmation--meter-ocr-flowchart)
+1. [Total System Architecture (Diagram + Technical Design)](#1-total-system-architecture-diagram--technical-design)
+2. [Local-First Token Saving Decision Flowchart & Chart](#2-local-first-token-saving-decision-flowchart--chart)
+3. [Token-Saving Local-First & Feedback Loop (Sequence Flow)](#3-token-saving-local-first--feedback-loop-sequence-flow)
+4. [Write Action Safety & Meter OCR Pipeline](#4-write-action-safety--meter-ocr-pipeline)
 5. [Multilingual Normalizer & Voice Assistant Pipeline](#5-multilingual-normalizer--voice-assistant-pipeline)
 6. [PostgreSQL AI Data Model (7 Tables — `tb_trams_ai_*`)](#6-postgresql-ai-data-model-7-tables--tb_trams_ai_)
-7. [Complete 24-Tool Allowlist & RBAC Permission Matrix](#7-complete-24-tool-allowlist--rbac-permission-matrix)
+7. [Complete 44-Tool Allowlist & RBAC Permission Matrix](#7-complete-44-tool-allowlist--rbac-permission-matrix)
 8. [Multi-Provider Failover, Keep-Alive & Environment Configuration](#8-multi-provider-failover-keep-alive--environment-configuration)
 9. [API Endpoint Reference & Planned Extensions](#9-api-endpoint-reference--planned-extensions)
 10. [Complete Screen Inventory, Validations & Use Cases](#10-complete-screen-inventory-validations--use-cases)
+11. [TRAMSUI Responsive Multi-Screen & Quick AI Architecture](#11-tramsui-responsive-multi-screen--quick-ai-architecture)
 
 ---
 
-## 1. Visual Architecture Overview (Color-Coded Flow)
+## 1. Total System Architecture (Diagram + Technical Design)
+
+![TRAMS AI — Total System Architecture](./images/trams-total-system-architecture.jpg)
+
+### Technical & Logical Design Principles
+1. **Strict Separation of Authority**: `TRAMSUI` captures natural language, voice, and photos across every workspace screen (`DashboardLayout`, `DriverLayout`, and `AiQuickDrawer`) and displays reviewable diffs (`AiProposalCard` with inline edit); `TRAMSAPI` (`.NET 10`) authenticates JWTs, resolves live company permissions via `AiPermissionChecker`, owns all **44 allowlisted tools (`31` Read + `13` Write Previews)**, persists audit logs, and commits data via existing business services; `TRAMSAI` (`Python FastAPI`) handles NLP normalization, `local-inbuilt` zero-token routing, `local-cache` replay, approved RAG search, local Ollama execution, cloud failover, and hybrid OCR without ever holding PostgreSQL credentials.
+2. **Defense-in-Depth Security**: Browser-supplied or LLM-supplied tenant IDs/roles are never trusted; every read/write executes under the authenticated user's live DB RBAC matrix, and secrets/API keys remain isolated inside server `.env` and encrypted host config.
+3. **Interactive Color-Coded Component Map**:
 
 ```mermaid
 flowchart TB
@@ -36,20 +44,20 @@ flowchart TB
     classDef guard fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-width:2px
 
     subgraph UI["TRAMSUI — React + Vite SPA"]
-        CHATUI["AiAssistantPage\n(Local-First Auto + Teach Local AI)"]:::ui
+        CHATUI["AiAssistantPage & AiQuickDrawer\n(Mobile & Desktop + All Operational Screens)"]:::ui
         VOICE["Voice Studio\n(useAiVoiceAssistant + Siri/Gemini Overlay)"]:::ui
-        PHOTO["AiMeterPhotoModal\n(Hour Meter / Odometer / Fuel / Bill Review)"]:::ui
+        PHOTO["AiMeterPhotoModal\n(Hour Meter / Odometer / Fuel / Bill / DL Review)"]:::ui
         GOV["AiUsageAndGovernanceTab\n(Metrics, Audits, Training Rules)"]:::ui
     end
 
     subgraph API["TRAMSAPI — .NET 10 Security & Business Core"]
-        CTRL["AiController (/api/ai/*)\nJWT Auth + AiLimiter Rate Limit"]:::dotnet
+        CTRL["AiController (/api/ai/* · 19 Endpoints)\nJWT Auth + AiLimiter Rate Limit"]:::dotnet
         PERM["AiPermissionChecker\nLive PostgreSQL Role & Menu Check"]:::dotnet
         ORCH["AiChatService\nMulti-Hop Orchestrator + Recipe Metadata"]:::dotnet
-        TOOLS["AiToolRegistry + Executors\n(15 Read Tools + 9 Write Previews)"]:::dotnet
+        TOOLS["AiToolRegistry + Executors\n(31 Read Tools + 13 Write Previews)"]:::dotnet
         CONFIRM["AiWriteConfirmationService\nSingle-Use Token + Version Hash Lock"]:::dotnet
         FEED["AiFeedbackUsageService\nAdmin Approval -> [LOCAL_SKILL] / [LOCAL_QA]"]:::dotnet
-        METER["AiMeterService\nPrivate Upload + Review Card Builder"]:::dotnet
+        METER["AiMeterService\nParallel Upload + OCR & Review Card Builder"]:::dotnet
         WAKE["AiKeepAliveHostedService\nAuto Wake-Up Monitor (14 min cycle)"]:::dotnet
     end
 
@@ -59,12 +67,13 @@ flowchart TB
     end
 
     subgraph PY["TRAMSAI — Python FastAPI Engine (X-Internal-Service-Token)"]
-        NORM["Language Normalizer\n(EN / Tamil / Hindi / Tanglish + IST Dates)"]:::python
-        RAG["ApprovedRagStore\n(TRAMSAPI/Document Markdown Index)"]:::python
+        NORM["Language Normalizer\n(EN / Tamil / Hindi / Tanglish + Typo & Date Fixes)"]:::python
+        RAG["ApprovedRagStore\n(TRAMSAPI/Document & Playbook Markdown Index)"]:::python
         INJ["Security Guard\nInjection Neutralizer & Secret Redactor"]:::guard
         LOCAL1["Stage 1: Local Learner\n(local-cache: [LOCAL_SKILL] & [LOCAL_QA] = 0 Tokens)"]:::localai
-        LOCAL2["Stage 2: LocalOllamaProvider\n(Self-Hosted Ollama = 0 External Tokens)"]:::localai
-        CLOUDF["Stage 3: Cloud ProviderRegistry\nGemini -> OpenAI -> Claude -> DeepSeek"]:::cloud
+        INBUILT["Stage 2: Inbuilt NLP & Hybrid OCR\n(local-inbuilt: All-Module Lookup, Math & Slip OCR)"]:::localai
+        LOCAL2["Stage 3: LocalOllamaProvider\n(Self-Hosted Ollama = 0 External Tokens)"]:::localai
+        CLOUDF["Stage 4: Cloud ProviderRegistry\nGemini -> OpenAI -> Claude -> DeepSeek"]:::cloud
     end
 
     CHATUI & VOICE & PHOTO & GOV -->|"HTTPS Bearer JWT + X-Tenant-Id"| CTRL
@@ -75,7 +84,7 @@ flowchart TB
     WAKE -.->|"GET /health & /api/v1/warmup"| PY
 
     ORCH <-->|"Multi-Hop JSON + Tool Outputs"| NORM
-    METER -->|"Uploaded Image Bytes"| CLD
+    METER -->|"Parallel Upload + Base64 Image"| CLD
     METER -->|"POST /api/v1/ocr/meter"| INJ
     ORCH --> TOOLS
     TOOLS -->|"Authorized Reads & Confirmed Writes"| PG
@@ -83,7 +92,8 @@ flowchart TB
     CONFIRM -->|"Executed Record + Audit Logs"| PG
 
     NORM --> RAG --> LOCAL1
-    LOCAL1 -->|"Unmatched / Novel Query"| LOCAL2
+    LOCAL1 -->|"Unmatched"| INBUILT
+    INBUILT -->|"Complex / Novel Query"| LOCAL2
     LOCAL2 -->|"Disabled or Offline"| CLOUDF
 ```
 
@@ -96,9 +106,18 @@ flowchart TB
 
 ---
 
-## 2. Local-First Token Saving & AI Decision Flowchart
+## 2. Local-First Token Saving Decision Flowchart & Chart
 
 External cloud API tokens are paid and rate-limited. Every incoming chat message flows through a **3-Stage Token-Saving Funnel** inside [chat_service.py](file:///d:/workspace/NavShift/TRAMSAI/app/orchestrator/chat_service.py) before a single cloud token is spent:
+
+```mermaid
+xychart-beta
+    title "External Cloud Tokens Consumed Per Query (Illustrative vs Live Usage Log)"
+    x-axis ["Local Learned Cache", "Local Ollama LLM", "Cloud Static QA", "Cloud Tool Read (2-Hop)"]
+    y-axis "External Cloud API Tokens (0 = Free Locally)" 0 --> 1200
+    bar [0, 0, 450, 950]
+```
+*(Live token counts and `$0.00` local savings per request are recorded dynamically in `tb_trams_ai_usage_log`.)*
 
 ```mermaid
 flowchart TD
@@ -139,7 +158,9 @@ flowchart TD
 
 ---
 
-## 3. End-to-End Chat, Teaching & Zero-Token Replay Sequence
+## 3. Token-Saving Local-First & Feedback Loop (Sequence Flow)
+
+![TRAMS AI — Token-Saving Local-First & Feedback Loop](./images/trams-token-saving-sequence-flow.jpg)
 
 ```mermaid
 sequenceDiagram
@@ -195,7 +216,9 @@ sequenceDiagram
 
 ---
 
-## 4. Safe Write Confirmation & Meter OCR Flowchart
+## 4. Write Action Safety & Meter OCR Pipeline
+
+![TRAMS AI — Write Action Safety & Meter OCR Pipeline](./images/trams-write-safety-meter-ocr.jpg)
 
 No chat command or photo upload can silently insert, modify, or delete TRAMS business data. All writes follow a strict **2-Phase Prepare → Review → Confirm** pipeline with optimistic record versioning and duplicate-click protection:
 
@@ -232,6 +255,25 @@ flowchart LR
 ```
 
 ### Valid `AiProposalStatus` State Transitions
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending : Preview + Token Created
+    Pending --> Executing : Valid Confirm + Atomic Claim
+    Pending --> Cancelled : User Cancels
+    Pending --> Expired : 5-Min TTL Elapsed
+    Pending --> Denied : Live RBAC Revoked
+    Pending --> Stale : DB Row Changed Externally
+    Executing --> Executed : .NET Service + Audit Saved
+    Executing --> Failed : Downstream Error
+    Executed --> [*]
+    Cancelled --> [*]
+    Expired --> [*]
+    Denied --> [*]
+    Stale --> [*]
+    Failed --> [*]
+```
+
 - `Pending (1)` → `Executing (2)` → `Executed (3)` *(Atomic compare-and-claim via `TryClaimProposalForExecutionAsync`)*
 - `Pending (1)` → `Cancelled (4)` *(Explicit user cancel)*
 - `Pending (1)` → `Expired (5)` *(TTL window elapsed)*
@@ -383,43 +425,63 @@ erDiagram
 
 ---
 
-## 7. Complete 24-Tool Allowlist & RBAC Permission Matrix
+## 7. Complete 44-Tool Allowlist & RBAC Permission Matrix
 
-Every tool in [AiToolRegistry.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.cs) explicitly declares `MenuKey` and `RequiredAction`. Tools missing from a user's live role permissions are excluded before Python/LLM invocation and refused if hallucinated or replayed locally.
+Every tool in [AiToolRegistry.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.cs), [AiToolRegistry.Extended.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.Extended.cs), and [AiToolRegistry.UnifiedReports.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.UnifiedReports.cs) explicitly declares `MenuKey` and `RequiredAction`. Tools missing from a user's live role permissions are excluded before Python/LLM invocation and refused if hallucinated or replayed locally.
 
-### 7.1 Allowlisted Read Tools (`15` Tools — Live Queries via `AiReadToolExecutor`)
+### 7.1 Allowlisted Read Tools (`31` Tools — Live Queries via `AiReadToolExecutor`)
 
 | Tool Name | MenuKey | Action | Primary Purpose |
 |---|---|---|---|
 | `search_expenses` | `expenses` | `View` | Filter expenses by `query`, `fromDate`, `toDate`, `vehicleId`, `paymentMode` |
 | `get_expense_summary` | `expenses` | `View` | Sum total spend, count, and category totals |
-| `search_expense_categories` | `expenses` | `View` | Resolve expense categories (`Fuel`, `Toll`, `Spare Parts`, etc.) |
-| `search_vehicles` | `vehicles` | `View` | Look up tractors, lorries, JCBs by plate/model/brand |
+| `search_expense_categories` | `expenses` | `View` | Resolve expense categories (`Fuel`, `Toll`, `Maintenance`, etc.) |
+| `search_vehicles` | `vehicles` | `View` | Look up tractors, lorries, JCBs by plate/model/brand (with pasted label cleanup) |
 | `get_vehicle_details` | `vehicles` | `View` | Get full vehicle telemetry & current odometer/hour meter reading |
-| `search_implements` | `implements` | `View` | Look up implement assets by code, name, or type |
+| `search_implements` | `implements` | `View` | Look up implement assets by code/name, or `kind='masters'` for categories |
 | `search_drivers` | `drivers` | `View` | Inspect driver profiles, license numbers & expiry dates |
 | `search_customers` | `jobs` | `View` | Resolve `customerId` by customer name or phone |
 | `search_maintenance_types` | `maintenance` | `View` | List active service types (Oil Change, Full Service, etc.) |
-| `search_jobs` | `jobs` | `View` | Search rental job orders by `query`, dates, or vehicle |
+| `search_jobs` | `jobs` | `View` | Search rental job orders by `query`, `customerName`, `unpaidOnly`, dates, or vehicle |
 | `get_job_details` | `jobs` | `View` | Inspect billing items, vehicle logs & crew for one `jobId` |
 | `search_job_payments` | `job_payments` | `View` | Check job payment collections & settlement statuses |
 | `get_unsettled_crew` | `financials` | `View` | List crew assignments awaiting wage/bata settlement |
 | `get_maintenance_records` | `maintenance` | `View` | Search historical service records by vehicle/date |
-| `get_reports_summary` | `reports` | `View` | Fetch `dashboard`, `financial`, `vehicle_utilization`, or `driver_payroll` summaries |
+| `get_reports_summary` | `reports` | `View` | Fetch `dashboard`, `financial`, `vehicle_utilization`, `driver_payroll`, `customer_outstanding`, or `expenses` summaries |
+| `search_organizations` | `organizations` | `View` | List organizations/tenants (system Developer scope or own org) |
+| `search_users` | `settings` | `View` | Filter staff/role members (`Owner`, `Driver`, `Loader`, `Client`, etc.) |
+| `search_roles` | `settings` | `View` | List active security roles |
+| `search_vehicle_masters` | `vehicle_types` | `View` | Inspect `categories`, `types`, `brands`, or `fuel_types` masters |
+| `search_rate_cards` | `rate_cards` | `View` | Vehicle- and VehicleType-aware rate card lookup (returns explicit non-match explanation on `0` matches) |
+| `search_waiting_charges` | `waiting_charges` | `View` | Search waiting charge entries by `jobId` or `query` |
+| `search_salary_configs` | `salary_configs` | `View` | Search crew/role salary configuration rules |
+| `search_payroll_tallies` | `financials` | `View` | Search payroll payout, bonus, advance & fine tallies |
+| `search_bank_accounts` | `bank_accounts` | `View` | Read masked (`****1234`) staff bank account summaries |
+| `search_system_logs` | `login_history` | `View` | Query `login_history`, `data_audits`, or `error_logs` (Developer RBAC gated) |
+| `get_client_details` | `jobs` | `View` | Full customer profile, billed/paid/balance totals & unpaid job list |
+| `get_ai_training_report` | `ai_usage` | `View` | AI request stats, zero-token savings, approved rules & costs |
+| `get_salary_calculation` | `financials` | `View` | Monthly base pro-ration, daily overrides, bata & net balance calculation |
+| `get_expense_and_profit_calculation` | `expenses` | `View` | Categorized expense spend + operating net profit calculation |
+| `get_maintenance_due_calculation` | `maintenance` | `View` | Overdue / Due Soon service reading calculation & maintenance spend |
+| `query_unified_report` | `reports` | `View` | Cross-table joined query across Jobs, Fleet, Implements, Crew, Payments, Expenses, Maintenance & Payroll |
 
-### 7.2 Allowlisted Write Tools (`9` Tools — Always Produce Preview + Confirmation Token)
+### 7.2 Allowlisted Write Tools (`13` Tools — Always Produce Preview + Confirmation Token)
 
 | Tool Name | MenuKey | Action | Destructive | Target Business Operation |
 |---|---|---|---|---|
-| `create_expense` | `expenses` | `Create` | No | Proposes new expense with auto-resolved category & vehicle |
+| `create_expense` | `expenses` | `Create` | No | Proposes new expense with auto-resolved category (`Fuel`/`Maintenance`/`Toll`) & vehicle/implement |
 | `update_expense` | `expenses` | `Edit` | No | Resolves exact expense & previews before/after values |
 | `delete_expense` | `expenses` | `Delete` | **Yes** | Marks soft-deletion preview requiring destructive confirmation |
 | `update_vehicle_meter_reading` | `vehicles` | `Edit` | No | Updates vehicle's `CurrentKilometers` / hour meter |
-| `create_maintenance_reading` | `maintenance` | `Create` | No | Records service log + service/next-due readings |
-| `create_job` | `jobs` | `Create` | No | Creates rental job order with customer, vehicle, unit rate & crew |
-| `record_job_payment` | `job_payments` | `Create` | No | Records customer collection against `JOB-XXXX` |
-| `settle_crew_payout` | `financials` | `Create` | No | Records crew wage, bonus, withdrawal, fine, or bata payout |
+| `create_maintenance_reading` | `maintenance` | `Create` | No | Records service log + service/next-due readings (`Vehicle` XOR `Implement`) |
+| `create_job` | `jobs` | `Create` | No | Creates single or multi-day job; enforces implement match + asks missing trip rate or Rate Card first |
+| `update_job` | `jobs` | `Edit` | No | Extends job across days or updates dates/status/location/readings/quantity/rate |
 | `update_job_status` | `jobs` | `Edit` | No | Updates job status (`Scheduled`, `In_Progress`, `Completed`, `Cancelled`) |
+| `record_job_payment` | `job_payments` | `Create` | No | Records customer collection + optional discount within remaining job balance |
+| `settle_crew_payout` | `financials` | `Create` | No | Records crew wage, bonus, withdrawal, fine, or bata payout |
+| `create_rate_card` | `rate_cards` | `Create` | No | Creates multi-unit rate card across any of the 4 target scopes + optional Vehicle+Implement pairing |
+| `create_user` | `settings` | `Create` | No | Creates Customer/Driver/Loader/Owner user (+ Driver license profile when permitted) |
+| `create_salary_config` | `salary_configs` | `Create` | No | Configures crew/role salary basis, bata, percentage limits & temporary overrides |
 
 ---
 
@@ -430,11 +492,12 @@ Every tool in [AiToolRegistry.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAP
 | Provider Key | Implementation | External Tokens | Supports Vision OCR | Supports Tools | Default Failover Priority |
 |---|---|---|---|---|---|
 | `local-cache` | `app/orchestrator/local_learner.py` | **0** | N/A | **Yes** (Live `.NET` tools) | **Priority 1** (`auto` mode) |
-| `local` | `app/providers/ollama_provider.py` | **0** | Vision models (`llava` / `qwen2.5vl`) | **Yes** | **Priority 2** (if `LOCAL_LLM_ENABLED=true`) |
-| `gemini` | `app/providers/gemini.py` | Metered | **Yes** | **Yes** | **Priority 3** |
-| `openai` | `app/providers/openai_provider.py` | Metered | **Yes** | **Yes** | Fallback #1 |
-| `claude` | `app/providers/claude_provider.py` | Metered | **Yes** | **Yes** | Fallback #2 |
-| `deepseek` | `app/providers/deepseek_provider.py` | Metered | No | **Yes** | Fallback #3 |
+| `local-inbuilt` | `app/orchestrator/inbuilt_solver.py` + `local_bill_ocr.py` | **0** | Offline Regex (`local-ocr`) | **Yes** (All modules + formulas) | **Priority 2** (`auto` mode) |
+| `local` | `app/providers/ollama_provider.py` | **0** | Vision models (`llava` / `qwen2.5vl`) | **Yes** | **Priority 3** (if `LOCAL_LLM_ENABLED=true`) |
+| `gemini` | `app/providers/gemini.py` | Metered | **Yes** | **Yes** | Fallback / Cloud #1 |
+| `openai` | `app/providers/openai_provider.py` | Metered | **Yes** | **Yes** | Fallback #2 |
+| `claude` | `app/providers/claude_provider.py` | Metered | **Yes** | **Yes** | Fallback #3 |
+| `deepseek` | `app/providers/deepseek_provider.py` | Metered | No | **Yes** | Fallback #4 |
 
 ### 8.2 Automatic Wake-Up & Keep-Alive ([AiKeepAliveHostedService.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Web/HostedServices/AiKeepAliveHostedService.cs))
 Free-tier cloud Python hosts (such as Render) sleep after ~15 minutes of inactivity. `AiKeepAliveHostedService` runs automatically on `.NET` startup + a `PeriodicTimer` (every `_monitor.IntervalMinutes` = 14 min by default) calling `GET /health` and `GET /api/v1/warmup`, while `AiEngineClient.SendWithWakeRetryAsync` performs an automatic health wake retry if a sleeping host returns proxy `502`/`503`/`504`.
@@ -452,19 +515,19 @@ Keep all API keys strictly in server `.env` / environment variables — **never*
 
 ## 9. API Endpoint Reference & Planned Extensions
 
-### Implemented Endpoints (`AiController` — `[Route("api/ai")]`)
+### Implemented Endpoints (`AiController` — `19` Endpoints under `[Route("api/ai")]`)
 - `GET /api/ai/providers` — List configured providers and capabilities
 - `GET /api/ai/health-status` & `POST /api/ai/wakeup` — Inspect / trigger Python engine readiness & provider probe
 - `GET /api/ai/conversations`, `GET /api/ai/conversations/{conversationId}/messages`, `DELETE /api/ai/conversations/{conversationId}` — Per-tenant & per-user chat threads
 - `POST /api/ai/chat` — Multi-hop AI chat orchestrator (rate-limited by `AiLimiter`)
-- `POST /api/ai/actions/{proposalId}/confirm` & `POST /api/ai/actions/{proposalId}/cancel` — Confirm or abort pending write proposals
-- `POST /api/ai/meter-readings/analyze` & `POST /api/ai/meter-readings/prepare-save` — Photo upload → Cloudinary + OCR + human review → preview card
+- `POST /api/ai/actions/{proposalId}/confirm`, `POST /api/ai/actions/{proposalId}/cancel`, & `POST /api/ai/actions/{proposalId}/revise` — Confirm, abort, or edit non-destructive pending write proposals
+- `POST /api/ai/meter-readings/analyze` & `POST /api/ai/meter-readings/prepare-save` — Parallel Cloudinary upload + hybrid OCR + human review → preview card
 - `POST /api/ai/feedback`, `GET /api/ai/feedback`, `PATCH /api/ai/feedback/{feedbackId}/review`, `POST /api/ai/training-examples` — Submit 👍/👎 feedback, 1-click **`Teach Local AI`**, admin review, and company entry rules
-- `GET /api/ai/usage` & `GET /api/ai/audits` — Token/cost breakdown (including `$0.00` `local-cache` savings) & compliance audits
+- `GET /api/ai/usage` & `GET /api/ai/audits` — Token/cost breakdown (including `$0.00` local savings) & compliance audits
 
-### Planned Extensions *(Next Iterations)*
-1. **Driver Licence ID & Vehicle RC Card Direct Modal Auto-Fill**: Extend [meter_extractor.py](file:///d:/workspace/NavShift/TRAMSAI/app/ocr/meter_extractor.py) + `DriversPage.tsx` / `VehiclesPage.tsx` hooks to scan DL numbers, TR/NT validity dates, vehicle classes, and RC details straight into onboarding forms using the existing `AiMeterService` review pattern.
-2. **Inline Receipt OCR Hook in `ExpensesPage.tsx` Form Modal**: Wire `AiMeterPhotoModal` directly inside the Create Expense modal so scanned `expense_bill` data populates fields interactively before submission in addition to Chat Assistant.
+### Planned Extensions *(Future UI Wiring)*
+1. **Direct DL / RC Auto-Fill Button inside `DriversPage.tsx` & `VehiclesPage.tsx` Forms**: Reuse `AiMeterPhotoModal` inside individual add/edit modals (already supported directly in Chat / `AiMeterPhotoModal`).
+2. **Inline Receipt Scan Button inside `ExpensesPage.tsx` Form Modal**: Wire `AiMeterPhotoModal` directly inside the Create Expense modal alongside Chat Assistant.
 
 ---
 
@@ -514,4 +577,16 @@ Every TRAMS screen in `TRAMSUI` enforces client-side validation (`CrudPanel`, `@
 |---|---|---|---|
 | **Users & Access** (`/settings`, `settings`, `roles`, `user_roles`, `role_permissions`, `menus`, `actions`, `menu_actions`) | **Users**: `name` (req, max 150), `email` (req, valid email, max 150), `phoneNo` (req, 10-digit Indian mobile), `alternatePhoneNo` (opt, 10-digit Indian mobile), `password` (req on create, min 8), `newPassword` (opt on edit, min 8), `address` (max 255), `roleIds`. **Roles**: `roleName` (req, max 50), `description` (max 255). **User Roles**: `userId` & `roleIds` required. **Matrix / System Menus & Actions**: `menuName`/`menuKey`/`actionName` (`^[A-Za-z0-9_.:-]+$`, max 100), `displayOrder` (`0–999`). | Onboard Customers/Drivers/Loaders/Owners, manage custom roles, and toggle granular menu-action permissions in the RBAC matrix. | **Read**: `search_users`, `search_roles`. **Write**: `create_user` (enforces phone regex, email format, driver license rules, non-Developer guard, and auto temp password). |
 | **Dashboard, Reports & Audit Logs** (`/`, `/reports`, `/audit-logs`) | Date-range filters (`fromDate <= toDate`), vehicle/driver/source filters, CSV exports. Includes `client-cache`, `errors`, `login_history`, `data_audits`, and `table_catalog`. | Executive KPI monitoring, vehicle profitability, driver payroll, financial/receivables, and compliance/error auditing. | **Read**: `query_unified_report` (single joined query across Jobs, Customers, Vehicles/Types/Brands/Fuel, Implements/Masters, RateCards, Billing, Waiting, Crew/Roles, Payments, Expenses, Maintenance & Tallies with multi-filters + `groupBy`), `get_reports_summary` (`dashboard`, `financial`, `vehicle_utilization`, `driver_payroll`, `customer_outstanding`, `expenses`), `get_salary_calculation`, `get_expense_and_profit_calculation`, `get_maintenance_due_calculation`, `get_ai_training_report`, `search_system_logs` (respects `reports:View`, `financials:View`, `expenses:View`, `maintenance:View`, `ai_usage:View`, `audit_logs:View`). |
-| **TRAMS AI Workspace & Driver Portal** (`/ai-assistant`, `/driver`, `ai_assistant`, `ai_usage`) | **Chat**: multi-language selector (`en`, `ta`, `hi`, `tanglish`), provider selector (`auto`, `local-cache`, `local`, `gemini`, `openai`, `claude`, `deepseek`), voice mode + spoken `"Confirm"` / `"Cancel"`. **Meter Photo Modal**: file upload (`<= 8 MB`, image only), manual verification of `vehicleId`, `readingValue >= 0`, `maintenanceTypeId` (when saving Maintenance), `nextServiceReading >= readingValue`, injection-warning banner (`injectionDetected`). **Usage & Governance Tab**: training rules require both `userPrompt` and `correctedGuidance`; admin feedback approval triggers instant `[LOCAL_SKILL]` / `[LOCAL_QA]` promotion. | Natural-language Q&A, voice-driven data entry, meter/bill OCR review, confirmation card approval, and cost/token governance. | Mirrors every module's UI/API validation in `AiWritePreviewService` before showing the confirmation card. |
+| **TRAMS AI Workspace & Driver Portal** (`/ai-assistant`, `/driver/ai`, `AiQuickDrawer`) | **Chat**: responsive `100dvh`, mobile slide-over thread history, 16px zoom-safe composer, Quick Fill, Edit & Send; **Quick AI Drawer**: floating bottom-right launcher across every operational screen (`90dvh` mobile bottom sheet / desktop slide-over); **Proposal Card**: inline **Edit Details** (`/actions/{id}/revise`) + Confirm / Cancel / Voice Confirm; **Meter/Bill Photo Modal**: `<= 8 MB` upload, human review before save; **Usage & Governance Tab**: training rules + audits. | Instant cross-screen Q&A, voice data entry, meter/bill/DL OCR review, confirmation card inline edits, and token/cost governance across phone, tablet, and desktop. | Mirrors every module's UI/API validation in `AiWritePreviewService` before showing the confirmation card. |
+
+---
+
+## 11. TRAMSUI Responsive Multi-Screen & Quick AI Architecture
+
+![TRAMSUI — Responsive Multi-Screen & Quick AI Architecture](./images/trams-ui-responsive-architecture.jpg)
+
+- **`AiQuickDrawer`** (`src/features/ai/AiQuickDrawer.tsx`): Available across every management screen inside `DashboardLayout` and every screen in `DriverLayout` (auto-hides on `/ai-assistant` and `/driver/ai`), automatically prioritizing quick prompts based on `screenContext` (`expenses`, `maintenance`, `vehicles`, `implements`, `jobs`, `financials`, `reports`, `drivers`) with 1-tap `Maximize2` full-screen launch.
+- **Viewport Adaptation**: Uses `100dvh`, mobile slide-over conversation drawer (`mobileHistoryOpen`), touch-visible delete controls, horizontally scrollable Before/After and audit tables, stacked mobile action buttons, and iOS zoom-safe `text-base sm:text-sm` composer input.
+
+
+

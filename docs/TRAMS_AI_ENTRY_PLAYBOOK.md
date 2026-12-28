@@ -1,6 +1,10 @@
 # TRAMS AI Complete Training Playbook (Input -> Process -> Output)
 
-Use this approved training manual for **TRAMS AI** across **Local Learned Cache (`local-cache`)**, **Local Ollama (`local`)**, and **Cloud AI (`gemini`, `openai`, `claude`, `deepseek`)** in English, Tanglish, Tamil, and Hindi.
+Use this approved training manual for **TRAMS AI** across **Local Learned Cache (`local-cache`)**, **Built-In Engine (`local-inbuilt`)**, **Local Ollama (`local`)**, and **Cloud AI (`gemini`, `openai`, `claude`, `deepseek`)** in English, Tanglish, Tamil, and Hindi.
+
+![Token-Saving Local-First & Feedback Sequence](./images/trams-token-saving-sequence-flow.jpg)
+
+![Write Safety & Meter OCR Pipeline](./images/trams-write-safety-meter-ocr.jpg)
 
 ---
 

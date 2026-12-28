@@ -1,8 +1,19 @@
 # TRAMSAI — FastAPI AI Engine for TRAMS
 
-`TRAMSAI` is the isolated Python microservice for LLM orchestration, multilingual/Tanglish normalization (`en`, `ta`, `hi`, `tanglish`), approved TRAMS documentation retrieval (RAG), and meter/gauge/receipt vision extraction.
+`TRAMSAI` is the isolated Python microservice for LLM orchestration (`local-inbuilt` + Gemini/OpenAI/Claude/DeepSeek failover + local Skill Cache), multilingual/Tanglish normalization (`en`, `ta`, `hi`, `tanglish`), approved TRAMS documentation retrieval (RAG), and meter/gauge/receipt/DL vision extraction.
 
-`TRAMSAI` has **no database credentials** and **no business permissions authority**: `TRAMSAPI` (.NET 10) authenticates users, enforces tenant isolation & RBAC, fetches live records via existing services, and executes writes only after explicit preview & confirmation.
+`TRAMSAI` has **no database credentials** and **no business permissions authority**: `TRAMSAPI` (.NET 10) authenticates users, enforces tenant isolation & RBAC, fetches live records via existing services (`44` allowlisted tools), and executes writes only after explicit preview, optional `/revise` edits, and confirmation.
+
+## Architecture & Workflow Diagrams
+
+- [Full Architecture & System Design Guide](./docs/AIDOCUMENT.md)
+- [TRAMS AI Entry Playbook & Screen Validations](./docs/TRAMS_AI_ENTRY_PLAYBOOK.md)
+
+![TRAMS Total System Architecture](./docs/images/trams-total-system-architecture.jpg)
+
+![Token-Saving Local-First & Feedback Sequence](./docs/images/trams-token-saving-sequence-flow.jpg)
+
+![Write Safety & Meter OCR Pipeline](./docs/images/trams-write-safety-meter-ocr.jpg)
 
 ## Setup (PowerShell)
 
