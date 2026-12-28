@@ -209,7 +209,25 @@ def try_resolve_inbuilt(
 
     # 3b. Operations / Financial / Vehicle Master lookups
     if words & {"rate"} and words & {"card", "cards"} and "search_rate_cards" in permitted:
-        return _ok_tool("search_rate_cards", {}, lang, citations, started)
+        rc_args: dict[str, object] = {}
+        if veh_plate:
+            rc_args["vehicleNumber"] = veh_plate
+            rc_args["query"] = veh_plate
+        else:
+            cleaned_rc_q = re.sub(
+                r"\b(?:rate|cards?|list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
+                r"vehicle|vevhicel|vevicel|vehicel|vechicle|vahicle|vandi|matched|match|any|details?|have|has|is|are|"
+                r"or|not|available|existing|irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|all|please|pls|"
+                r"client|customer)\b",
+                " ",
+                req.message or "",
+                flags=re.IGNORECASE,
+            )
+            cleaned_rc_q = re.sub(r"[—–\-:,()?]+", " ", cleaned_rc_q)
+            cleaned_rc_q = re.sub(r"\s+", " ", cleaned_rc_q).strip()
+            if len(cleaned_rc_q) >= 2:
+                rc_args["query"] = cleaned_rc_q
+        return _ok_tool("search_rate_cards", rc_args, lang, citations, started)
     if words & {"waiting"} and words & {"charge", "charges"} and "search_waiting_charges" in permitted:
         return _ok_tool("search_waiting_charges", {}, lang, citations, started)
     if words & {"salary"} and words & {"config", "configs", "rule", "rules"} and "search_salary_configs" in permitted:

@@ -473,6 +473,8 @@ def _format_item_line(index: int, raw_row: dict[str, Any], tool_name: str) -> st
                 details.append(", ".join(rate_parts))
         if row.get("WaitingChargePerHour") is not None:
             details.append(f"Waiting/hr: {_fmt_inr(row.get('WaitingChargePerHour'))}")
+        if row.get("MatchScope"):
+            details.append(f"Matched: {row.get('MatchScope')}")
         _with_tenant(details)
         return f"{index}. **{row.get('RateCardName')}**" + (f"\n  - {' | '.join(details)}" if details else "")
 
@@ -898,7 +900,8 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
             return str(msg) if msg else f"No matching {base_title.lower()} found."
         total_money = ci.get("TotalUnpaidBalance", "TotalPendingReceivables", "TotalAmount", "TotalCollected", "TotalPending")
         header = f"**{base_title} ({shown_count})**" + (f" · Total: {_fmt_inr(total_money)}" if total_money is not None else "") + ":"
-        lines = [header]
+        filter_note = ci.get("FilterNote")
+        lines = [f"{header}\n*{filter_note}*" if filter_note else header]
         for idx, row in enumerate(items[:15], start=1):
             if isinstance(row, dict):
                 lines.append(_format_item_line(idx, row, out.tool_name))

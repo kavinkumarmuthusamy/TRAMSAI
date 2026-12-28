@@ -247,6 +247,18 @@ def _parse_single_turn_rate_args(text: str) -> tuple[dict[str, object], list[dic
     return args, rate_lines
 
 
+_CREATE_RATE_VERBS = {
+    "add", "create", "new", "set", "setup", "save", "insert", "podu", "pannu",
+    "make", "update", "change", "edit",
+}
+_READ_RATE_WORDS = {
+    "list", "show", "view", "get", "search", "find", "display", "check",
+    "give", "detail", "details", "info", "match", "matched", "any",
+    "existing", "available", "which", "what", "have", "has",
+    "irukka", "iruku", "enna", "sollu", "kaattu", "kaattunga", "paaru",
+}
+
+
 def try_resolve_rate_card_entry(
     req: AiChatTurnRequest,
     lang: LanguageAnalysis,
@@ -265,17 +277,21 @@ def try_resolve_rate_card_entry(
     rate_lines, waiting_val, _ = _extract_multi_rate_lines(text, _extract_vehicle_plate(text))
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
     recent_history_txt = " ".join(m.content.lower() for m in req.history[-4:])
-    in_rate_flow = (
-        "rate card" in last_assistant
+    in_create_flow = (
+        "to add a new rate card in trams" in last_assistant
         or "no vehicle found matching" in last_assistant
-        or ("rate card" in recent_history_txt and ("not need" in low or "no need" in low or "vehicle / model" in low))
+        or ("to add a new rate card in trams" in recent_history_txt and ("not need" in low or "no need" in low or "vehicle / model" in low))
     )
 
     is_rate_card_phrase = "rate" in words and ("card" in words or "cards" in words)
-    is_read_query = bool(words & {"list", "show", "view", "get", "search", "find", "display"}) and not (
-        words & {"add", "create", "new", "set", "setup", "save", "insert", "podu", "entry", "make"} or rate_lines
-    )
-    if is_read_query:
+    has_create_verb = bool(words & _CREATE_RATE_VERBS)
+    has_read_cue = bool(words & _READ_RATE_WORDS) or "?" in text
+
+    # Read / lookup requests (e.g., "TN36AZ5470 rate card", "TN36AZ5470 rate card have give that details", "rate card list")
+    # must route to search_rate_cards rather than starting the rate-card creation wizard.
+    if is_rate_card_phrase and not rate_lines and waiting_val is None and not has_create_verb:
+        return None
+    if has_read_cue and not has_create_verb and not rate_lines and waiting_val is None:
         return None
 
     is_explicit_rate_spec = bool(
@@ -292,11 +308,11 @@ def try_resolve_rate_card_entry(
         )
     )
 
-    if not (is_rate_card_phrase or is_explicit_rate_spec or in_rate_flow):
+    if not ((is_rate_card_phrase and (has_create_verb or bool(rate_lines) or waiting_val is not None)) or is_explicit_rate_spec or in_create_flow):
         return None
 
     # Handle explicit "vehicle not needed" / "only implement" after failed turn or merge history context cleanly
-    if in_rate_flow and ("not need" in low or "no need" in low or "skip" in low) and not rate_lines:
+    if in_create_flow and ("not need" in low or "no need" in low or "skip" in low) and not rate_lines:
         prev_users = [m.content for m in reversed(req.history) if m.role == "user"]
         combined_text = " ".join(reversed(prev_users[:2]))
         args, rate_lines = _parse_single_turn_rate_args(combined_text)
@@ -304,7 +320,7 @@ def try_resolve_rate_card_entry(
         args.pop("vehicleTypeName", None)
     else:
         args, rate_lines = _parse_single_turn_rate_args(text)
-        if in_rate_flow and not rate_lines:
+        if in_create_flow and not rate_lines:
             # Merge rate/target from previous user turn if user only supplied the missing part in follow-up
             prev_users = [m.content for m in reversed(req.history) if m.role == "user"]
             if prev_users:

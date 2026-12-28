@@ -1487,3 +1487,105 @@ def test_normal_people_casual_shorthand_entries_and_queries_zero_token(tmp_path:
             assert tc["arguments"].get(k) == v, f"{prompt}: {k} expected {v}, got {tc['arguments']}"
 
     assert cloud_stub.calls == 0
+
+
+def test_rate_card_lookup_vs_create_routing_and_formatting(tmp_path: Path) -> None:
+    """Asking about a vehicle's rate card routes to search_rate_cards (with vehicleNumber) instead of create intake."""
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    tools = [
+        {"name": "search_vehicles", "description": "Search vehicles", "is_write": False, "is_destructive": False, "menu_key": "vehicles", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_rate_cards", "description": "Search rate cards", "is_write": False, "is_destructive": False, "menu_key": "rate_cards", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_rate_card", "description": "Create rate card", "is_write": True, "is_destructive": False, "menu_key": "rate_cards", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+    ]
+
+    lookup_cases = (
+        ("vevhicel list", "search_vehicles", {}),
+        ("TN36AZ5470 — Ashok Leyland (Lorry) rate card", "search_rate_cards", {"vehicleNumber": "TN36AZ5470", "query": "TN36AZ5470"}),
+        ("TN36AZ5470 — Ashok Leyland (Lorry) rate card have give that details", "search_rate_cards", {"vehicleNumber": "TN36AZ5470", "query": "TN36AZ5470"}),
+        ("TN36AZ5470 — Ashok Leyland (Lorry) this vevhicel rate card list", "search_rate_cards", {"vehicleNumber": "TN36AZ5470", "query": "TN36AZ5470"}),
+        ("Lorry rate card", "search_rate_cards", {"query": "Lorry"}),
+        ("5 kalappai rate card", "search_rate_cards", {"query": "5 kalappai"}),
+        ("rate card list", "search_rate_cards", {}),
+    )
+
+    for prompt, exp_tool, exp_args in lookup_cases:
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-28",
+                "permitted_tools": tools,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "tool_calls", f"{prompt} -> {data}"
+        tc = data["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool
+        for k, v in exp_args.items():
+            assert tc["arguments"].get(k) == v, f"{prompt}: {k} -> {tc['arguments']}"
+
+    # Explicit create intent / numeric rate specs STILL route to create_rate_card
+    create_prompt = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "add rate card",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "permitted_tools": tools,
+        },
+    )
+    assert create_prompt.status_code == 200
+    assert create_prompt.json()["status"] == "clarification"
+    assert "To add a new rate card" in create_prompt.json()["reply"]
+
+    create_spec = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "add rate card TN36AZ5470 Hours 1500",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "permitted_tools": tools,
+        },
+    )
+    assert create_spec.status_code == 200
+    assert create_spec.json()["status"] == "tool_calls"
+    assert create_spec.json()["tool_calls"][0]["tool_name"] == "create_rate_card"
+    assert create_spec.json()["tool_calls"][0]["arguments"]["vehicleNumber"] == "TN36AZ5470"
+
+    # Formatter renders clear empty message when no rate card matches TN36AZ5470 (Lorry)
+    empty_fmt = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "TN36AZ5470 rate card",
+            "preferred_provider": "local-inbuilt",
+            "reference_date": "2026-12-28",
+            "permitted_tools": tools,
+            "tool_round_outputs": [
+                {
+                    "call_id": "local_inbuilt_1",
+                    "tool_name": "search_rate_cards",
+                    "succeeded": True,
+                    "output_json": '{"Items":[],"TotalCount":0,"Message":"No rate card matched vehicle TN36AZ5470 (Ashok Leyland · Type: Lorry)."}',
+                }
+            ],
+        },
+    )
+    assert empty_fmt.status_code == 200
+    assert "No rate card matched vehicle TN36AZ5470" in empty_fmt.json()["reply"]
+    assert cloud_stub.calls == 0
