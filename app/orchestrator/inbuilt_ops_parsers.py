@@ -1,7 +1,10 @@
 import re
 
 from app.language.normalizer import LanguageAnalysis
-from app.orchestrator.local_learner import _extract_non_vehicle_numbers
+from app.orchestrator.local_learner import (
+    _extract_non_vehicle_numbers,
+    _extract_vehicle_plate,
+)
 from app.schemas import AiChatTurnRequest, AiChatTurnResponse
 
 _UNIT_MAP = (
@@ -55,6 +58,9 @@ def try_job_update(
     text = req.message or ""
     job_key_m = re.search(r"\b(JOB-\d+)\b", text, re.IGNORECASE)
     has_upd_verb = bool(words & {"update", "edit", "change", "maathu", "maathunga", "extend"})
+    has_read_cue = "?" in text or bool(words & {"detail", "details", "info", "list", "show", "view", "status", "check", "evlo", "how", "what", "give", "history"})
+    if has_read_cue and not has_upd_verb:
+        return None
     has_multi_kw = bool(words & {"day", "days", "naal", "completed", "cancelled", "location", "end", "hours", "reading"})
     if not ((has_upd_verb and ("job" in words or "jobs" in words or job_key_m)) or (job_key_m and has_multi_kw)):
         return None
@@ -139,21 +145,42 @@ def try_job_entry(
 ) -> AiChatTurnResponse | None:
     if "create_job" not in permitted:
         return None
-    if words & {"payment", "payments", "rate card", "status"} or ("rate" in words and "card" in words):
+    if words & {"payment", "payments", "rate card", "ratecard", "status"} or ("rate" in words and ("card" in words or "cards" in words)):
         return None
     has_q = "?" in (req.message or "") or bool(words & (read_conflicts | {"report", "calculate", "calc", "evlo", "what", "how", "balance", "unpaid"}))
-    if has_q and not (words & write_triggers):
+    if has_q and not (words & {"add", "create", "new", "insert", "podu", "pannu", "podunga", "save", "set", "record", "book"}):
         return None
 
     text = req.message or ""
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
+    in_job_followup = any(
+        cue in last_assistant
+        for cue in (
+            "rental job order in trams",
+            "before creating this job",
+            "no rate card is configured",
+            "only has rate cards for",
+            "specify the worked quantity",
+            "requires an implement",
+        )
+    )
     is_job_write = (words & write_triggers) and bool(words & {"job", "jobs", "rental"})
     has_unit_word = bool(words & {"hour", "hours", "hr", "hrs", "day", "days", "acre", "acres", "trip", "trips", "load", "loads", "ton", "tons"})
     is_casual_job = bool(veh_plate and has_unit_word and not has_q and not (words & {"expense", "diesel", "petrol", "toll", "salary", "maintenance", "service", "oil", "meter"}))
-    if not (is_job_write or is_casual_job or "rental job order in trams" in last_assistant):
+    if not (is_job_write or is_casual_job or in_job_followup):
         return None
 
-    without_veh = re.sub(re.escape(veh_plate), " ", text, flags=re.IGNORECASE) if veh_plate else text
+    # Merge previous incomplete job turn when replying to rate/quantity/implement clarification
+    effective_text = text
+    if in_job_followup and not (veh_plate and has_unit_word):
+        prev_users = [m.content for m in reversed(req.history) if m.role == "user"]
+        for prev_u in prev_users[:3]:
+            if _extract_vehicle_plate(prev_u) or re.search(r"\b(?:job|hours?|days?|trips?|acres?|loads?)\b", prev_u, re.IGNORECASE):
+                effective_text = f"{prev_u} {text}".strip()
+                break
+
+    eff_veh = veh_plate or _extract_vehicle_plate(effective_text)
+    without_veh = re.sub(re.escape(eff_veh), " ", effective_text, flags=re.IGNORECASE) if eff_veh else effective_text
     iso_dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", without_veh)
     without_dates = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", without_veh)
 
@@ -183,6 +210,12 @@ def try_job_entry(
         else:
             qty = 1
 
+    elif re.search(r"\b(trip|load|fixed)\b", without_dates, re.IGNORECASE) and not qty_m:
+        single_unit_m = re.search(r"\b(trip|load|fixed)\b", without_dates, re.IGNORECASE)
+        if single_unit_m:
+            qty = 1
+            unit_type = next((v for k, v in _UNIT_MAP if k == single_unit_m.group(1).lower()), "Trip")
+
     start_m = re.search(r"\bstart(?:\s*reading)?\s*[:=-]?\s*(\d+(?:\.\d+)?)\b", without_dates, re.IGNORECASE)
     end_m = re.search(r"\bend(?:\s*reading)?\s*[:=-]?\s*(\d+(?:\.\d+)?)\b", without_dates, re.IGNORECASE)
     start_val = float(start_m.group(1)) if start_m else None
@@ -194,7 +227,7 @@ def try_job_entry(
     reading_nums = {float(v) for v in (start_val, end_val) if v is not None}
 
     rate_m = re.search(
-        r"(?:rate(?:\s+per\s+unit)?\s*(?:is|=|:|at)?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:rs\.?|inr|₹)?\s*rate\b)",
+        r"(?:(?:rate(?:\s+per\s+unit)?|amount|trip|price)\s*(?:is|=|:|at|rs\.?|inr|₹)?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:rs\.?|inr|₹)?\s*(?:rate|per\s*(?:trip|hour|acre|load|day))\b)",
         without_dates,
         re.IGNORECASE,
     )
@@ -205,7 +238,9 @@ def try_job_entry(
     else:
         all_nums = _extract_non_vehicle_numbers(without_dates)
         skip_nums = set(reading_nums)
-        if qty is not None:
+        if qty is not None and not (in_job_followup and len(all_nums) >= 2):
+            skip_nums.add(float(qty))
+        elif qty is not None and re.search(r"\b\d+\s*(?:hours?|days?|trips?|acres?|loads?)\b", without_dates, re.IGNORECASE):
             skip_nums.add(float(qty))
         if num_days is not None:
             skip_nums.add(float(num_days))
@@ -214,7 +249,7 @@ def try_job_entry(
             rate_val = rem[0]
 
     cust_clean = re.sub(
-        r"\b(?:add|create|new|book|schedule|rental|job|jobs|order|orders|for|customer|client|with|on|from|to|till|until|tractor|lorry|truck|jcb|car|vehicle|rate|per|unit|start|end|reading|today|tomorrow|yesterday|innaiku|inniku|nethu|naal|ku|la|aa|pannu|panna|podu|podunga)\b",
+        r"\b(?:add|create|new|book|schedule|rental|job|jobs|order|orders|for|customer|client|with|on|from|to|till|until|tractor|lorry|truck|jcb|car|vehicle|rate|amount|price|per|unit|start|end|reading|today|tomorrow|yesterday|innaiku|inniku|nethu|naal|ku|la|aa|pannu|panna|podu|podunga)\b",
         " ",
         re.sub(r"\d+(?:,\d{3})*(?:\.\d+)?", " ", without_dates),
         flags=re.IGNORECASE,
@@ -229,11 +264,11 @@ def try_job_entry(
     cust_clean = re.sub(r"\s+", " ", cust_clean).strip()
     cust_name = cust_clean if len(cust_clean) >= 2 else None
 
-    if cust_name and veh_plate and qty and float(qty) > 0:
+    if cust_name and eff_veh and qty and float(qty) > 0:
         start_d = iso_dates[0] if len(iso_dates) >= 1 else date_args.get("fromDate", req.reference_date)
         args: dict[str, object] = {
             "customerName": cust_name,
-            "vehicleNumber": veh_plate,
+            "vehicleNumber": eff_veh,
             "jobStartDate": start_d,
             "unitType": unit_type,
             "quantity": qty,
@@ -272,7 +307,7 @@ def try_maintenance_entry(
     if words & {"expense", "expenses", "selavu", "rate", "salary", "payment"}:
         return None
     has_q = "?" in (req.message or "") or bool(words & (read_conflicts | {"calculate", "calc", "due", "overdue", "evlo", "how", "what", "report", "cash", "upi", "gpay", "bank"}))
-    if has_q and not (words & write_triggers):
+    if has_q and not (words & {"add", "create", "new", "insert", "podu", "pannu", "podunga", "save", "set", "record", "log"}):
         return None
 
     text = req.message or ""

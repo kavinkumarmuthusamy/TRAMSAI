@@ -146,7 +146,7 @@ TRAMS AI (`AiWritePreviewService` + local parsers) rejects invalid requests upfr
 - **Expenses**: `title` <= 150 chars, `amount` >= ₹0.01, `paymentMode` <= 50 chars, `vendorName` <= 150, `billNumber` <= 100, `description` <= 500; optional `Vehicle` and `Implement Asset` are mutually exclusive.
 - **Maintenance**: `Vehicle` XOR `Implement Asset` (at least one required, never both); `serviceReading >= 0`, `nextServiceReading >= 0`, and **`nextServiceReading >= serviceReading`**.
 - **Vehicle Meter**: `readingValue >= 0`; emits a review warning row when lowering below `CurrentKilometers`.
-- **Jobs & Status**: `EndReading >= StartReading` (>= 0); `Completed` job with `StartReading` requires `EndReading`; `Scheduled` requires `jobStartDate >= today` and blocks same-vehicle same-date double-booking; blocks `Inactive`/`Maintenance` vehicles; enforces mandatory RateCard `MinUnits`; `Cancelled` jobs cannot be modified and jobs with payments or settled crew payouts cannot be cancelled.
+- **Jobs & Status**: `EndReading >= StartReading` (>= 0); `Completed` job with `StartReading` requires `EndReading`; `Scheduled` requires `jobStartDate >= today` and blocks same-vehicle same-date double-booking; blocks `Inactive`/`Maintenance` vehicles; validates named implements exist and are compatible; matches Rate Card strictly by requested `unitType` (`Trip`, `Hours`, `Acre`, etc.) — **if no matching rate card exists and the user did not enter a rate/amount**, TRAMS AI pauses cleanly and asks the user either for the per-trip/unit amount (`1500` in the next reply completes the job automatically) OR to add/update a Rate Card first; enforces mandatory RateCard `MinUnits`; `Cancelled` jobs cannot be modified and jobs with payments or settled crew payouts cannot be cancelled.
 - **Job Payments**: `collectedAmount >= 0`, `discount >= 0`, sum `> 0` and **`<= remaining balance`**; blocked on `Cancelled` or already-settled jobs.
 - **Users / Drivers**: `phoneNo` and `alternatePhoneNo` must match 10-digit Indian mobile (`^[6-9]\d{9}$`, `+91`/leading `0` normalized); explicit `email` must be valid format (`<= 150`); optional Driver `licenseNo` must be 6–50 chars (`[A-Z0-9\s-]`); `experienceYears` must be `0–80`.
 - **Salary Configs & Payouts**: `salaryAmount >= 0.01` (`<= 100` for `Percentage_Of_Job_Amount`); `defaultBata >= 0`; `effectiveTo >= effectiveFrom`; **`isTemporaryOverride = true` requires BOTH a Staff User (`userId`/`crewName`) AND `effectiveTo`**; `settle_crew_payout` validates `amount >= 0.01`, `incentive >= 0`, and pending unsettled `jobCrewId` ownership.
@@ -189,3 +189,35 @@ Normal fleet owners, drivers, and supervisors do **not** need robotic commands o
 - **UI Prompt Edit & Confirmation Card Edit**:
   - Click **Edit** (`Pencil`) on any sent chat message or voice transcript to load it back into the prompt box (`Edit & Send`), or tap any **Quick Fill** chip to prefill and adjust values before sending.
   - Inside any non-destructive **Orange Confirmation Card**, click **Edit Details** / **Edit** to adjust fields (Amount, Title, Payment Mode, Vehicle, Dates, Units, Status, etc.) directly and call `POST /api/ai/actions/{proposalId}/revise` with full server-side RBAC, validation, and fresh confirmation token before saving.
+
+---
+
+### 16. Universal Question, Verification & Entity Lookup Playbook (All Modules — Strict Match Accuracy)
+Whenever a user asks a **question**, types `"give that details"`, `"check"`, `"matched?"`, `"any irukka?"`, or copies a record label from an earlier AI reply (such as `"TN36AZ5470 — Ashok Leyland (Lorry)"`, `"5KA001 — 5 kalappai"`, `"JOB-0005"`):
+1. **Read First — Never Hijack to Write Forms**:
+   - Phrases like `"TN36AZ5470 — Ashok Leyland (Lorry) rate card"`, `"TN36AZ5470 rate card have give that details"`, `"salary config give details"`, `"JOB-0005 payment details"`, or `"give driver details"` ALWAYS execute the module's **READ** tool (`search_rate_cards`, `search_salary_configs`, `search_job_payments`, `search_drivers`, etc.) — never an entry creation prompt.
+2. **All-Module Lookup & Filter Matrix**:
+   - **Rate Cards (`search_rate_cards`)**: `"TN36AZ5470 rate card"`, `"TN36AB8461 rate card"`, `"Lorry rate card"`, `"5 kalappai rate card"`, `"rate card list"` -> resolves direct vehicle cards, matching `VehicleType` cards, or attachable implement cards (`IsImplement == true`). If a `Lorry` has no card while only a `Tractor` card exists, returns `0` matches with an explicit non-match explanation.
+   - **Vehicles & Masters (`search_vehicles`, `search_vehicle_masters`)**: `"vevhicel list"`, `"TN36AZ5470 — Ashok Leyland (Lorry)"`, `"Lorry details"`, `"vehicle brands"`, `"vehicle types"`, `"fuel types"`, `"vehicle categories"`.
+   - **Implements & Masters (`search_implements`)**: `"5KA001 — 5 kalappai"`, `"IMP-0001 details"`, `"implement masters list"`, `"kalappai implement"`.
+   - **Jobs, Payments & Waiting Charges (`search_jobs`, `search_job_payments`, `search_waiting_charges`)**: `"JOB-0005"`, `"JOB-0005 hours details?"`, `"JOB-0005 payments"`, `"payment collection today"`, `"JOB-0005 waiting charges"`.
+   - **Expenses & Categories (`search_expenses`, `get_expense_summary`, `search_expense_categories`)**: `"TN36AB8461 diesel?"`, `"yesterday diesel expense evlo?"`, `"expense summary this month"`, `"expense categories list"`.
+   - **Maintenance & Service Types (`get_maintenance_records`, `search_maintenance_types`)**: `"TN36AB8461 maintenance details"`, `"IMP-0001 service history"`, `"maintenance types list"`.
+   - **Drivers, Users, Clients, Roles, Salary, Payroll & Bank (`search_drivers`, `search_users`, `get_client_details`, `search_roles`, `search_salary_configs`, `search_payroll_tallies`, `search_bank_accounts`, `get_unsettled_crew`)**: `"Ravi driver details"`, `"expiring licenses"`, `"Murugan balance evlo?"`, `"Owner role users"`, `"Loader list"`, `"Ravi salary config"`, `"Ravi payout history"`, `"Ravi bank account"`, `"unsettled crew wages"`.
+   - **Organizations & System Logs (`search_organizations`, `search_system_logs`)**: `"organizations list"`, `"login history"`, `"data audits"`, `"error logs"` (strict Developer RBAC).
+3. **Strict Non-Substitution Rule**:
+   - When `TotalCount == 0` for a specific vehicle, implement, job, client, or driver query, state clearly that no matching record was found for that target — never show another record from the database as if it matched.
+
+---
+
+### 17. Role Permissions, Multi-Turn Context & Smart Formula FAQ
+- **Multi-Turn Follow-ups**: Users can ask about `"this vehicle"`, `"same vehicle"`, `"its rate card"`, or `"same job payments"` right after discussing a vehicle or job, and TRAMS AI resolves the active vehicle plate (`TN36AB8461`) or job key (`JOB-0005`) automatically.
+- **Relative Date Intelligence**: Supports `today` (`innaiku`), `yesterday` (`nethu`), `day before yesterday` (`mundhanaal`), `this week`, `last week` (`pona vaaram`), `this month` (`indha maasam`), `last month` (`pona maasam`), named months (`November`), and explicit `YYYY-MM-DD` ranges.
+- **Role Scope & Data Privacy**:
+  - **Driver Role**: Can view only their assigned rental jobs (`search_jobs`), their own unsettled/settled payroll & salary calculations (`get_salary_calculation`), and enter approved operational items if granted; company revenue, other drivers' pay, and full client ledgers remain hidden.
+  - **Owner / Admin / Dispatcher**: Full company-scoped access across permitted menus (`rate_cards`, `vehicles`, `implements`, `jobs`, `expenses`, `maintenance`, `financials`, `reports`).
+  - **Developer Role**: System-wide access plus cross-organization queries (`tenantName`) and system/data audit logs (`search_system_logs`).
+- **Additional Instant Formulas (`0` tokens)**:
+  - **Vehicle Mileage & Fuel Cost/km**: `Mileage = Distance (km) / Fuel (litres)` and `Cost per km = Total Fuel Cost / Distance (km)`.
+  - **Job Billing with Discount & Balance**: `Net Total = max(0, (Qty * Rate) + Waiting - Discount)`, `Balance = max(0, Net Total - Paid)`.
+  - **Driver Percentage Share + Bata**: `Crew Earning = (Job Amount * Percentage / 100) + Bata`.

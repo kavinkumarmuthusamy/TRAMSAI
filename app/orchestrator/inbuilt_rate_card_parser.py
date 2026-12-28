@@ -27,7 +27,7 @@ _UNIT_KEYWORDS = (
     ("fixed", "Fixed"),
 )
 _UNIT_ALT = r"(?:hours?|hourly|hrs?|kilometers?|kilometres?|kms?|km|days?|daily|acres?|trips?|loads?|tonnes?|tons?|bags?|feet|foot|ft|fixed)"
-_VEHICLE_TYPE_KEYWORDS = ("tractor", "jcb", "backhoe loader", "lorry", "truck", "tipper", "harvester", "car")
+_VEHICLE_TYPE_KEYWORDS = ("tractor", "jcb", "backhoe loader", "lorry", "truck", "tipper", "harvester", "trailer", "car")
 _SKIP_PHRASES = {
     "no", "none", "nil", "na", "n/a", "skip", "-", "general", "all", "standard",
     "not need", "not needed", "no need", "not required", "all so not need to enter",

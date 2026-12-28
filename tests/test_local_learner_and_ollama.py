@@ -1589,3 +1589,284 @@ def test_rate_card_lookup_vs_create_routing_and_formatting(tmp_path: Path) -> No
     assert empty_fmt.status_code == 200
     assert "No rate card matched vehicle TN36AZ5470" in empty_fmt.json()["reply"]
     assert cloud_stub.calls == 0
+
+
+def test_all_modules_question_and_lookup_routing_zero_token(tmp_path: Path) -> None:
+    """Comprehensive check across every TRAMS module: questions & 'give details' route cleanly to filtered READ tools."""
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    tools = [
+        {"name": "search_vehicles", "description": "Search vehicles", "is_write": False, "is_destructive": False, "menu_key": "vehicles", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_vehicle_masters", "description": "Vehicle masters", "is_write": False, "is_destructive": False, "menu_key": "vehicles", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_implements", "description": "Implements", "is_write": False, "is_destructive": False, "menu_key": "implements", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_rate_cards", "description": "Rate cards", "is_write": False, "is_destructive": False, "menu_key": "rate_cards", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_waiting_charges", "description": "Waiting charges", "is_write": False, "is_destructive": False, "menu_key": "waiting_charges", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_jobs", "description": "Jobs", "is_write": False, "is_destructive": False, "menu_key": "jobs", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_job_payments", "description": "Job payments", "is_write": False, "is_destructive": False, "menu_key": "job_payments", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_client_details", "description": "Client details", "is_write": False, "is_destructive": False, "menu_key": "jobs", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_expenses", "description": "Expenses", "is_write": False, "is_destructive": False, "menu_key": "expenses", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_expense_summary", "description": "Expense summary", "is_write": False, "is_destructive": False, "menu_key": "expenses", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_expense_categories", "description": "Expense categories", "is_write": False, "is_destructive": False, "menu_key": "expenses", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_maintenance_records", "description": "Maintenance records", "is_write": False, "is_destructive": False, "menu_key": "maintenance", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_maintenance_types", "description": "Maintenance types", "is_write": False, "is_destructive": False, "menu_key": "maintenance", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_drivers", "description": "Drivers", "is_write": False, "is_destructive": False, "menu_key": "drivers", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_users", "description": "Users", "is_write": False, "is_destructive": False, "menu_key": "settings", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_roles", "description": "Roles", "is_write": False, "is_destructive": False, "menu_key": "settings", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_salary_configs", "description": "Salary configs", "is_write": False, "is_destructive": False, "menu_key": "salary_configs", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_payroll_tallies", "description": "Payroll tallies", "is_write": False, "is_destructive": False, "menu_key": "financials", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_bank_accounts", "description": "Bank accounts", "is_write": False, "is_destructive": False, "menu_key": "bank_accounts", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_unsettled_crew", "description": "Unsettled crew", "is_write": False, "is_destructive": False, "menu_key": "financials", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_organizations", "description": "Organizations", "is_write": False, "is_destructive": False, "menu_key": "organizations", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_expense", "description": "Create expense", "is_write": True, "is_destructive": False, "menu_key": "expenses", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_salary_config", "description": "Create salary config", "is_write": True, "is_destructive": False, "menu_key": "salary_configs", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "record_job_payment", "description": "Record payment", "is_write": True, "is_destructive": False, "menu_key": "job_payments", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "update_job", "description": "Update job", "is_write": True, "is_destructive": False, "menu_key": "jobs", "required_action": "Edit", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_user", "description": "Create user", "is_write": True, "is_destructive": False, "menu_key": "settings", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+    ]
+
+    cases = (
+        ("Lorry vehicle details", "search_vehicles", {"query": "Lorry"}),
+        ("5KA001 — 5 kalappai", "search_implements", {"query": "5KA001"}),
+        ("implement master list", "search_implements", {"kind": "masters"}),
+        ("vehicle brands list", "search_vehicle_masters", {"masterType": "brands"}),
+        ("JOB-0005 hours details?", "search_jobs", {"query": "JOB-0005"}),
+        ("JOB-0005 payment give details", "search_job_payments", {"query": "JOB-0005"}),
+        ("JOB-0005 waiting charges list", "search_waiting_charges", {"query": "JOB-0005"}),
+        ("TN36AB8461 diesel?", "search_expenses", {"query": "TN36AB8461"}),
+        ("expense categories list", "search_expense_categories", {}),
+        ("maintenance types list", "search_maintenance_types", {}),
+        ("TN36AB8461 maintenance give details", "get_maintenance_records", {"query": "TN36AB8461"}),
+        ("Ravi driver give details", "search_drivers", {"query": "Ravi"}),
+        ("Ravi salary config give details", "search_salary_configs", {"query": "Ravi"}),
+        ("Ravi payout history", "search_payroll_tallies", {"query": "Ravi"}),
+        ("Ravi bank account details", "search_bank_accounts", {"query": "Ravi"}),
+        ("Owner role list", "search_users", {"roleName": "Owner"}),
+        ("organizations list", "search_organizations", {}),
+        ("unsettled crew wages", "get_unsettled_crew", {}),
+    )
+
+    for prompt, exp_tool, exp_args in cases:
+        resp = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-28",
+                "permitted_tools": tools,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "tool_calls", f"{prompt} -> {data}"
+        tc = data["tool_calls"][0]
+        assert tc["tool_name"] == exp_tool, f"{prompt}: expected {exp_tool}, got {tc}"
+        for k, v in exp_args.items():
+            assert tc["arguments"].get(k) == v, f"{prompt}: {k} expected {v}, got {tc['arguments']}"
+
+    assert cloud_stub.calls == 0
+
+
+def test_advanced_training_dates_typos_context_and_formulas(tmp_path: Path) -> None:
+    """Tests relative dates, Tanglish spelling typos, multi-turn 'this vehicle' context, and extended math formulas."""
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    tools = [
+        {"name": "search_expenses", "description": "Expenses", "is_write": False, "is_destructive": False, "menu_key": "expenses", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "search_rate_cards", "description": "Rate cards", "is_write": False, "is_destructive": False, "menu_key": "rate_cards", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_expense", "description": "Create expense", "is_write": True, "is_destructive": False, "menu_key": "expenses", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_maintenance_reading", "description": "Maintenance", "is_write": True, "is_destructive": False, "menu_key": "maintenance", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "get_salary_calculation", "description": "Salary calc", "is_write": False, "is_destructive": False, "menu_key": "financials", "required_action": "View", "parameters_schema": {"type": "object", "properties": {}}},
+    ]
+
+    # 1. Last month ("pona maasam") & day-before-yesterday ("mundhanaal") date resolution
+    r_prev_month = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "pona maasam desiel expence evlo?",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "permitted_tools": tools,
+        },
+    ).json()
+    assert r_prev_month["tool_calls"][0]["tool_name"] == "search_expenses"
+    assert r_prev_month["tool_calls"][0]["arguments"]["fromDate"] == "2026-11-01"
+    assert r_prev_month["tool_calls"][0]["arguments"]["toDate"] == "2026-11-30"
+    assert r_prev_month["tool_calls"][0]["arguments"]["query"] == "diesel"
+
+    r_dby = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "mundhanaal desiel 1800 TN36AB8461 UPI",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "permitted_tools": tools,
+        },
+    ).json()
+    assert r_dby["tool_calls"][0]["tool_name"] == "create_expense"
+    assert r_dby["tool_calls"][0]["arguments"]["expenseDate"] == "2026-12-26"
+    assert r_dby["tool_calls"][0]["arguments"]["vehicleNumber"] == "TN36AB8461"
+
+    # 2. Multi-turn context coreference ("rate card for this vehicle")
+    r_ctx = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "rate card for this vehicle",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "history": [
+                {"role": "user", "content": "TN36AZ5470 — Ashok Leyland (Lorry)"},
+                {"role": "assistant", "content": "Fleet Vehicles (1): TN36AZ5470 (Lorry)"},
+            ],
+            "permitted_tools": tools,
+        },
+    ).json()
+    assert r_ctx["tool_calls"][0]["tool_name"] == "search_rate_cards"
+    assert r_ctx["tool_calls"][0]["arguments"]["vehicleNumber"] == "TN36AZ5470"
+
+    # 3. Extended standalone math formulas (mileage, % crew share, discount balance, worked-days salary)
+    formula_expectations = (
+        ("calculate 250 km 50 liters mileage rate 96", ("5 km/litre", "₹4,800.00", "₹19.20/km")),
+        ("calculate job amount 8000 driver 20% 300 bata", ("₹1,600.00", "₹1,900.00")),
+        ("calculate 6 hours rate 1200 waiting 300 discount 500 paid 5000", ("₹7,000.00", "₹2,000.00")),
+        ("calculate monthly salary 15000 worked 24 days in 30 days", ("₹12,000.00",)),
+    )
+    for prompt, expected_snippets in formula_expectations:
+        res = client.post(
+            "/api/v1/chat/turn",
+            headers={"X-Internal-Service-Token": "unit-test-secret"},
+            json={
+                "message": prompt,
+                "preferred_provider": "auto",
+                "reference_date": "2026-12-28",
+                "permitted_tools": tools,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "final_answer"
+        for snippet in expected_snippets:
+            assert snippet in body["reply"], f"{prompt} missing {snippet}: {body['reply']}"
+
+    assert cloud_stub.calls == 0
+
+
+def test_job_missing_rate_followup_thermal_bill_ocr_and_attached_photo_zero_token(tmp_path: Path) -> None:
+    """Tests multi-turn job rate follow-up, Indian fuel thermal slip OCR, and zero-token attached photo actions."""
+    from app.ocr.local_bill_ocr import parse_trams_ocr_text
+
+    cloud_stub = _CountingCloudStub()
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="unit-test-secret",
+        APPROVED_DOCS_DIR=str(tmp_path),
+        ENABLE_INBUILT_LOCAL_AI=True,
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings, extra_providers={"gemini": cloud_stub})
+    client = TestClient(app)
+
+    tools = [
+        {"name": "create_job", "description": "Create job", "is_write": True, "is_destructive": False, "menu_key": "jobs", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+        {"name": "create_expense", "description": "Create expense", "is_write": True, "is_destructive": False, "menu_key": "expenses", "required_action": "Create", "parameters_schema": {"type": "object", "properties": {}}},
+    ]
+
+    # 1. Single-turn "Murugan TN36AZ5470 trip 1500" -> qty=1, unitType=Trip, ratePerUnit=1500
+    r_trip = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "add job Murugan TN36AZ5470 trip 1500",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "permitted_tools": tools,
+        },
+    ).json()
+    assert r_trip["status"] == "tool_calls"
+    assert r_trip["tool_calls"][0]["tool_name"] == "create_job"
+    assert r_trip["tool_calls"][0]["arguments"]["quantity"] == 1
+    assert r_trip["tool_calls"][0]["arguments"]["unitType"] == "Trip"
+    assert r_trip["tool_calls"][0]["arguments"]["ratePerUnit"] == 1500
+
+    # 2. Multi-turn follow-up: user initially omitted rate, .NET asked for trip rate, user replies "1500"
+    r_followup = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "1500",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "history": [
+                {"role": "user", "content": "add job Murugan TN36AZ5470 1 trip"},
+                {
+                    "role": "assistant",
+                    "content": "No rate card is configured for TN36AZ5470 (Trip). Before creating this job for Murugan (1 Trip), please enter the rate/amount per Trip (e.g. 1500) OR add a Rate Card first:",
+                },
+            ],
+            "permitted_tools": tools,
+        },
+    ).json()
+    assert r_followup["status"] == "tool_calls"
+    assert r_followup["tool_calls"][0]["tool_name"] == "create_job"
+    assert r_followup["tool_calls"][0]["arguments"]["customerName"] == "Murugan"
+    assert r_followup["tool_calls"][0]["arguments"]["vehicleNumber"] == "TN36AZ5470"
+    assert r_followup["tool_calls"][0]["arguments"]["unitType"] == "Trip"
+    assert r_followup["tool_calls"][0]["arguments"]["ratePerUnit"] == 1500
+
+    # 3. Indian petrol bunk thermal slip OCR ("SALE / VOL / 28.12.2026 / Veh No: TN 36 AB 8461 / IOCL")
+    slip = parse_trams_ocr_text(
+        "IOCL HIGHWAY FUEL STATION\nDATE: 28.12.2026\nVeh No: TN 36 AB 8461\nPRODUCT: XTRAMILE DIESEL\nVOL: 25.00 L\nRATE: 94.00\nSALE: Rs. 2350.00\nMODE: UPI",
+        expected_kind="auto",
+    )
+    assert slip["meter_type"] == "expense_bill"
+    assert slip["vendor_name"] == "IndianOil"
+    assert slip["bill_date"] == "2026-12-28"
+    assert slip["vehicle_hint"] == "TN36AB8461"
+    assert slip["fuel_liters"] == 25.0
+    assert slip["bill_amount"] == 2350.0
+    assert slip["payment_mode"] == "UPI"
+
+    # 4. Attached analyzed photo in chat triggers create_expense at 0 cloud tokens
+    r_media = client.post(
+        "/api/v1/chat/turn",
+        headers={"X-Internal-Service-Token": "unit-test-secret"},
+        json={
+            "message": "save expense from this bill",
+            "preferred_provider": "auto",
+            "reference_date": "2026-12-28",
+            "media_context": {
+                "media_asset_id": 12,
+                "asset_kind": "ExpenseBill",
+                "extracted_summary": '{"MeterType":"expense_bill","DocumentTitle":"Diesel - IndianOil","BillAmount":2350,"BillDate":"2026-12-28","PaymentMode":"UPI","CategoryHint":"Fuel","MatchedVehicleNumber":"TN36AB8461","VendorName":"IndianOil"}',
+                "raw_ocr_text": "",
+                "injection_detected": False,
+            },
+            "permitted_tools": tools,
+        },
+    ).json()
+    assert r_media["status"] == "tool_calls"
+    assert r_media["tool_calls"][0]["tool_name"] == "create_expense"
+    assert r_media["tool_calls"][0]["arguments"]["amount"] == 2350
+    assert r_media["tool_calls"][0]["arguments"]["vehicleNumber"] == "TN36AB8461"
+    assert cloud_stub.calls == 0

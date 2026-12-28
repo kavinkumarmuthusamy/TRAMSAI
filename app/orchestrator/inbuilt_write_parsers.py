@@ -22,13 +22,18 @@ _WRITE_TRIGGERS = {
     "pay", "settle", "give", "register", "onboard", "enter", "log", "kodunga",
     "kodutharu", "vandhuchu", "vanthuchu", "vaangiten",
 }
+_EXPLICIT_MUTATE_VERBS = {
+    "add", "create", "new", "insert", "podu", "pannu", "podunga", "save", "set", "setup",
+    "record", "register", "onboard", "update", "edit", "change", "maathu", "maathunga", "modify",
+}
 _READ_CONFLICTS = {
     "list", "show", "view", "get", "search", "find", "display", "all", "count",
     "summary", "report", "reports", "history", "status", "check", "pending", "unsettled",
     "calculate", "calc", "calculation", "formula", "profit", "loss", "margin",
     "what", "how", "why", "when", "where", "who", "which", "evlo", "eppadi", "epdi",
-    "yaar", "enna", "due", "overdue", "unpaid", "bakki", "balance", "details", "info",
+    "yaar", "enna", "due", "overdue", "unpaid", "bakki", "balance", "detail", "details", "info",
     "statement", "outstanding", "receivable", "receivables", "joined", "join", "combined",
+    "matched", "match", "existing", "available", "irukka", "iruku", "sollu", "sollunga", "kaattu", "kaattunga", "paaru",
 }
 
 
@@ -40,6 +45,11 @@ _EXPENSE_KEYWORDS = {
 
 def _has_question_or_read_intent(text: str, words: set[str]) -> bool:
     return "?" in (text or "") or bool(words & _READ_CONFLICTS)
+
+
+def _is_read_question_not_write(text: str, words: set[str]) -> bool:
+    """Prevents read queries like 'give salary details' or 'payment list?' from triggering write intake."""
+    return _has_question_or_read_intent(text, words) and not (words & _EXPLICIT_MUTATE_VERBS)
 
 _USER_ROLE_ALIASES = (
     ("load and unload", "Loader/Unloader"),
@@ -229,7 +239,7 @@ def _try_user_entry(
 
     is_user_write = (words & _WRITE_TRIGGERS) and (role is not None or "user" in words or "member" in words or "staff" in words)
     is_casual_user = (role is not None) and has_phone_10 and not _has_question_or_read_intent(text, words)
-    if _has_question_or_read_intent(text, words) and not (words & _WRITE_TRIGGERS):
+    if _is_read_question_not_write(text, words):
         return None
     if not (is_user_write or is_casual_user or answering_user_prompt):
         return None
@@ -294,7 +304,7 @@ def _try_salary_entry(
 ) -> AiChatTurnResponse | None:
     if not (words & {"salary", "wage", "wages", "bata", "bonus", "withdrawal", "advance", "fine", "payout"}):
         return None
-    if (words & _READ_CONFLICTS) and not (words & _WRITE_TRIGGERS):
+    if _is_read_question_not_write(req.message or "", words):
         return None
 
     text = req.message or ""
@@ -349,7 +359,7 @@ def _try_salary_entry(
     )
     if not is_payout_req:
         return None
-    if _has_question_or_read_intent(text, words) and not (words & _WRITE_TRIGGERS):
+    if _is_read_question_not_write(text, words):
         return None
     if "settle_crew_payout" not in permitted:
         return None
@@ -391,7 +401,7 @@ def _try_payment_entry(
         return None
     if words & ({"salary", "wage", "bata", "bonus", "day", "days", "naal", "extend", "location", "completed", "cancelled", "hours", "hrs", "reading", "start", "end"} | _EXPENSE_KEYWORDS):
         return None
-    if _has_question_or_read_intent(req.message or "", words) and not (words & (_WRITE_TRIGGERS | {"received", "vanthuchu", "vandhuchu", "kodutharu", "vaangiten", "collect"})):
+    if _is_read_question_not_write(req.message or "", words):
         return None
 
     text = req.message or ""
@@ -463,7 +473,7 @@ def _try_expense_entry(
     if "create_expense" not in permitted:
         return None
     raw_words = set(re.findall(r"[a-z0-9_]+", (req.message or "").lower()))
-    if _has_question_or_read_intent(req.message or "", raw_words) and not (words & _WRITE_TRIGGERS):
+    if _is_read_question_not_write(req.message or "", raw_words):
         return None
     if raw_words & {"update", "edit", "change", "maathu", "delete", "remove", "job", "jobs", "salary", "wage", "payment", "payments", "rate"}:
         return None
@@ -474,7 +484,7 @@ def _try_expense_entry(
     exp_keywords = _EXPENSE_KEYWORDS
     positive = [n for n in nums if float(n) > 0]
     is_exp_write = bool((words & _WRITE_TRIGGERS) and (words & exp_keywords))
-    is_casual_exp = bool((raw_words & exp_keywords) and len(positive) == 1 and not _has_question_or_read_intent(req.message or "", words))
+    is_casual_exp = bool((words & exp_keywords) and len(positive) == 1 and not _has_question_or_read_intent(req.message or "", words))
     if not (is_exp_write or is_casual_exp or ("expense in trams" in last_assistant and (words & exp_keywords or nums))):
         return None
 

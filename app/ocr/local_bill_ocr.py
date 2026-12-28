@@ -35,6 +35,13 @@ def try_local_image_ocr(raw_bytes: bytes) -> str | None:
 
 
 def _norm_plate(text: str) -> str | None:
+    labeled = re.search(
+        r"\b(?:veh(?:icle)?|reg(?:istration)?)\s*(?:no|num|number)?\s*[:#=-]?\s*([A-Z]{2}[\s-]?\d{1,2}[\s-]?[A-Z]{0,3}[\s-]?\d{3,4})\b",
+        text or "",
+        re.IGNORECASE,
+    )
+    if labeled:
+        return re.sub(r"[\s-]+", "", labeled.group(1).upper())
     m = _PLATE_RE.search(text or "")
     if not m:
         return None
@@ -42,11 +49,11 @@ def _norm_plate(text: str) -> str | None:
 
 
 def _parse_date(text: str) -> str | None:
-    m_iso = re.search(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b", text)
+    m_iso = re.search(r"\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b", text)
     if m_iso:
         return f"{m_iso.group(1)}-{int(m_iso.group(2)):02d}-{int(m_iso.group(3)):02d}"
 
-    m_dmy = re.search(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2}|\d{2})\b", text)
+    m_dmy = re.search(r"\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2}|\d{2})\b", text)
     if m_dmy:
         d, mo, yr = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
         if yr < 100:
@@ -62,6 +69,15 @@ def _parse_date(text: str) -> str | None:
     if m_txt:
         mo_s = _MONTHS[m_txt.group(2).lower()]
         return f"{int(m_txt.group(3)):04d}-{mo_s}-{int(m_txt.group(1)):02d}"
+
+    m_mdy = re.search(
+        r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\s-]+(\d{1,2})[\s,]+(20\d{2})\b",
+        text,
+        re.IGNORECASE,
+    )
+    if m_mdy:
+        mo_s = _MONTHS[m_mdy.group(1).lower()]
+        return f"{int(m_mdy.group(3)):04d}-{mo_s}-{int(m_mdy.group(2)):02d}"
     return None
 
 
@@ -86,17 +102,17 @@ def parse_trams_ocr_text(
     plate = _norm_plate(text) or (re.sub(r"[\s-]+", "", vehicle_hint.upper()) if vehicle_hint else None)
     bill_date = _parse_date(text)
 
-    # 1. Check Driver License / DL
+    # 1. Check Driver License / DL (Sarathi / Parivahan Indian DL formats)
     dl_m = re.search(
-        r"\b(?:dl\s*(?:no|number)?\s*[:#=-]?\s*)?([A-Z]{2}\s*\d{2}[\s-]?(?:19|20)\d{2}[\s-]?\d{5,8})\b",
+        r"\b(?:dl\s*(?:no|number)?\s*[:#=-]?\s*)?([A-Z]{2}\s*-?\s*\d{2}[A-Z]?\s*[-]?(?:19|20)\d{2}[\s-]?\d{5,8})\b",
         text,
         re.IGNORECASE,
     )
-    is_dl = exp == "driver_license" or (dl_m is not None and any(k in low for k in ("driving", "licence", "license", "transport", "dl", "valid")))
+    is_dl = exp == "driver_license" or (dl_m is not None and any(k in low for k in ("driving", "licence", "license", "transport", "sarathi", "dl", "valid", "validity")))
     if is_dl and dl_m:
         lic_no = re.sub(r"\s+", " ", dl_m.group(1)).strip().upper()
-        name_m = re.search(r"(?:name|s/o|w/o)\s*[:=-]?\s*([A-Z][A-Za-z\s.]{2,40})", text, re.IGNORECASE)
-        exp_m = re.search(r"(?:valid\s*(?:till|upto|to)|expiry|nt|tr)\s*[:=-]?\s*([^\n,;]{6,20})", text, re.IGNORECASE)
+        name_m = re.search(r"(?:name|s/o|w/o|d/o)\s*[:=-]?\s*([A-Z][A-Za-z\s.]{2,40})", text, re.IGNORECASE)
+        exp_m = re.search(r"(?:valid\s*(?:till|upto|to)|validity\s*(?:\((?:nt|tr)\))?|expiry|nt|tr)\s*[:=-]?\s*([^\n,;]{6,22})", text, re.IGNORECASE)
         exp_date = _parse_date(exp_m.group(1)) if exp_m else None
         return {
             "meter_type": "driver_license",
@@ -114,15 +130,16 @@ def parse_trams_ocr_text(
     # 2. Check Expense / Fuel / Toll / Workshop Bill
     has_bill_signals = exp == "expense_bill" or any(
         k in low for k in (
-            "invoice", "bill", "receipt", "gst", "cgst", "sgst", "total", "amount", "rs", "inr",
-            "diesel", "petrol", "hsd", "fuel", "indianoil", "bharat", "hpcl", "nayara", "shell",
-            "toll", "fastag", "service", "workshop", "spares", "litre", "liter", "qty",
+            "invoice", "bill", "receipt", "gst", "cgst", "sgst", "total", "amount", "amt", "sale", "rs", "inr",
+            "diesel", "petrol", "hsd", "xtramile", "turbojet", "unleaded", "fuel",
+            "indianoil", "iocl", "bharat", "bpcl", "hpcl", "nayara", "shell", "jio-bp",
+            "toll", "fastag", "service", "workshop", "spares", "litre", "liter", "vol", "qty",
         )
     )
 
-    # Extract Money Fields
+    # Extract Money Fields (including petrol bunk thermal slip labels: SALE / AMT / NET PAYABLE)
     total_m = re.search(
-        r"(?:grand\s*total|net\s*(?:payable|amount)|total\s*(?:amount|rs|amt|inr)?|bill\s*amount|amount\s*paid)\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*\.?\d*)",
+        r"(?:grand\s*total|net\s*(?:payable|amount|amt)|total\s*(?:amount|rs|amt|inr)?|bill\s*amount|amount\s*paid|sale\s*(?:amt|amount)?|amt)\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d[\d,]*\.?\d*)",
         text,
         re.IGNORECASE,
     )
@@ -148,7 +165,7 @@ def parse_trams_ocr_text(
     subtotal_amount = _clean_num(sub_m.group(1)) if sub_m else None
 
     liters_m = re.search(
-        r"(?:qty|volume|liters?|litres?|fuel)\s*[:=-]?\s*(\d+(?:\.\d+)?)\s*(?:l|ltr|ltrs|liters?|litres?)?\b|(\d+(?:\.\d+)?)\s*(?:l|ltr|ltrs|liters?|litres?)\b",
+        r"(?:qty|volume|vol|liters?|litres?|fuel)\s*[:=-]?\s*(\d+(?:\.\d+)?)\s*(?:l|ltr|ltrs|liters?|litres?)?\b|(\d+(?:\.\d+)?)\s*(?:l|ltr|ltrs|liters?|litres?)\b",
         text,
         re.IGNORECASE,
     )
@@ -171,9 +188,9 @@ def parse_trams_ocr_text(
     bill_number = bill_no_m.group(1).strip() if bill_no_m else None
 
     vendor_name = None
-    for brand in ("IndianOil", "Bharat Petroleum", "BPCL", "HPCL", "Hindustan Petroleum", "Shell", "Nayara", "NHAI Toll"):
+    for brand in ("IndianOil", "IOCL", "Bharat Petroleum", "BPCL", "HPCL", "Hindustan Petroleum", "Shell", "Nayara", "Reliance", "Jio-bp", "NHAI Toll"):
         if brand.lower() in low:
-            vendor_name = brand
+            vendor_name = "IndianOil" if brand == "IOCL" else brand
             break
     if not vendor_name and lines:
         hdr = lines[0]
@@ -189,7 +206,7 @@ def parse_trams_ocr_text(
     )
 
     category_hint = (
-        "Fuel" if any(k in low for k in ("diesel", "hsd", "petrol", "fuel", "indianoil", "bharat", "hpcl", "shell", "nayara")) or fuel_liters
+        "Fuel" if any(k in low for k in ("diesel", "hsd", "xtramile", "turbojet", "petrol", "fuel", "indianoil", "iocl", "bharat", "hpcl", "shell", "nayara", "reliance", "jio-bp")) or fuel_liters
         else ("Toll" if any(k in low for k in ("toll", "fastag", "nhai", "plaza"))
         else ("Maintenance" if any(k in low for k in ("oil", "filter", "tyre", "tire", "service", "repair", "spare", "workshop", "garage", "puncture"))
         else ("Food" if any(k in low for k in ("food", "hotel", "tea", "meals", "tiffin"))
@@ -208,7 +225,7 @@ def parse_trams_ocr_text(
     unit: str | None = None
     meter_type = "unknown"
 
-    hrs_m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(?:hrs?|hours?)\b|(?:hour|hrs?)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)", text, re.IGNORECASE)
+    hrs_m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(?:hrs?|hours?|h)\b|(?:total\s*hours?|hour|hrs?|hm)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)", text, re.IGNORECASE)
     km_m = re.search(r"(?:odo(?:meter)?|reading|km|kms)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:km|kms|odo)\b", text, re.IGNORECASE)
     fuel_pct_m = re.search(r"fuel\s*(?:level)?\s*[:=-]?\s*(\d{1,3})\s*%", text, re.IGNORECASE)
 

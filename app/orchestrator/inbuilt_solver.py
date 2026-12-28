@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+import json
 import re
 import time
 
@@ -26,17 +27,32 @@ _WRITE_EXCLUDES = {
 }
 
 
+_MONTH_NAMES = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+
 def _word_set(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9_]+", (text or "").lower()))
 
 
-def _resolve_date_range(lang: LanguageAnalysis, reference_date: str, words: set[str]) -> dict[str, str]:
+def _resolve_date_range(lang: LanguageAnalysis, reference_date: str, words: set[str], raw_text: str = "") -> dict[str, str]:
+    iso_dates = re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", raw_text or "")
+    if len(iso_dates) >= 2:
+        d1, d2 = sorted(iso_dates[:2])
+        return {"fromDate": d1, "toDate": d2}
+    if len(iso_dates) == 1:
+        return {"fromDate": iso_dates[0], "toDate": iso_dates[0]}
+
     rel = {
         entry.split("=", 1)[0].strip().lower(): entry.split("=", 1)[1].strip()
         for entry in lang.resolved_dates
         if "=" in entry
     }
-    target = rel.get("yesterday") or rel.get("today")
+    target = rel.get("day_before_yesterday") or rel.get("yesterday") or rel.get("today")
     if target:
         return {"fromDate": target, "toDate": target}
 
@@ -45,11 +61,58 @@ def _resolve_date_range(lang: LanguageAnalysis, reference_date: str, words: set[
     except ValueError:
         return {}
 
+    m_num = next((m for k, m in _MONTH_NAMES.items() if k in words), None)
+    if m_num is not None:
+        yr_m = re.search(r"\b(20\d{2})\b", raw_text or "")
+        yr = int(yr_m.group(1)) if yr_m else ref.year
+        last_day = 28 if m_num == 2 and yr % 4 != 0 else (29 if m_num == 2 else (30 if m_num in {4, 6, 9, 11} else 31))
+        return {"fromDate": f"{yr}-{m_num:02d}-01", "toDate": f"{yr}-{m_num:02d}-{last_day:02d}"}
+
+    is_prev = bool(words & {"last", "previous", "prev", "pona", "earlier", "past"})
     if words & {"week", "vaaram"}:
+        if is_prev:
+            return {"fromDate": (ref - timedelta(days=13)).isoformat(), "toDate": (ref - timedelta(days=7)).isoformat()}
         return {"fromDate": (ref - timedelta(days=6)).isoformat(), "toDate": ref.isoformat()}
-    if words & {"month", "maasam"}:
+    if words & {"month", "maasam", "masam"}:
+        if is_prev:
+            prev_end = ref.replace(day=1) - timedelta(days=1)
+            prev_start = prev_end.replace(day=1)
+            return {"fromDate": prev_start.isoformat(), "toDate": prev_end.isoformat()}
         return {"fromDate": ref.replace(day=1).isoformat(), "toDate": ref.isoformat()}
     return {}
+
+
+def _resolve_context_vehicle_or_job(req: AiChatTurnRequest, words: set[str], raw_text: str) -> tuple[str | None, str | None]:
+    """Resolves explicit or recent-context vehicle plate / job key for pronouns like 'this vehicle' / 'same job'."""
+    veh_plate = _extract_vehicle_plate(raw_text)
+    job_m = re.search(r"\b(JOB-\d+)\b", raw_text or "", re.IGNORECASE)
+    job_key = job_m.group(1).upper() if job_m else None
+
+    has_ref = bool(
+        (words & {"same", "it", "its"})
+        or re.search(r"\b(?:this|that|indha|andha)\s+(?:vehicle|vevhicel|vevicel|vandi|tractor|lorry|job)\b", (raw_text or "").lower())
+    )
+    if not has_ref:
+        return veh_plate, job_key
+
+    for msg in reversed(req.history[-4:]):
+        if veh_plate is None:
+            plates = re.findall(
+                r"\b(?!(?:rs|in|to|on|of|at|by|no|pm|am)\b)([A-Z]{2}(?:\s*-?\s*\d{1,2}\s*[A-Z]{1,3}\s*-?\s*\d{1,4}|-?\d{4,6}))\b",
+                msg.content or "",
+                re.IGNORECASE,
+            )
+            norm_plates = list(dict.fromkeys(re.sub(r"[\s-]+", "", p).upper() for p in plates))
+            if len(norm_plates) == 1:
+                veh_plate = norm_plates[0]
+        if job_key is None:
+            jobs = list(dict.fromkeys(j.upper() for j in re.findall(r"\b(JOB-\d+)\b", msg.content or "", re.IGNORECASE)))
+            if len(jobs) == 1:
+                job_key = jobs[0]
+        if veh_plate and job_key:
+            break
+
+    return veh_plate, job_key
 
 
 def _ok_tool(
@@ -78,13 +141,103 @@ def _ok_tool(
     )
 
 
+def _try_resolve_attached_media_action(
+    req: AiChatTurnRequest,
+    lang: LanguageAnalysis,
+    citations: list[AiRagCitation],
+    words: set[str],
+    permitted: set[str],
+    started: float,
+) -> AiChatTurnResponse | None:
+    """Zero-token handling when user attaches an analyzed meter/bill/DL photo in chat and asks to save or summarize it."""
+    if not req.media_context or req.media_context.injection_detected:
+        return None
+    raw_summary = (req.media_context.extracted_summary or "").strip()
+    if not raw_summary.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(raw_summary)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+
+    mtype = str(parsed.get("MeterType") or "").lower()
+    want_save = bool(words & {"add", "create", "save", "insert", "podu", "pannu", "update", "log", "record", "entry"})
+    want_maint = bool(words & {"maintenance", "maintance", "service"})
+
+    if want_save and mtype == "expense_bill" and parsed.get("BillAmount") and "create_expense" in permitted:
+        args: dict[str, object] = {
+            "title": parsed.get("DocumentTitle") or f"{parsed.get('CategoryHint') or 'Bill'} Expense",
+            "amount": parsed.get("BillAmount"),
+            "expenseDate": parsed.get("BillDate") or req.reference_date,
+            "paymentMode": parsed.get("PaymentMode") or "Cash",
+            "categoryName": parsed.get("CategoryHint") or "General",
+        }
+        if parsed.get("MatchedVehicleNumber"):
+            args["vehicleNumber"] = parsed["MatchedVehicleNumber"]
+        if parsed.get("VendorName"):
+            args["vendorName"] = parsed["VendorName"]
+        if parsed.get("BillNumber"):
+            args["billNumber"] = parsed["BillNumber"]
+        return _ok_tool("create_expense", args, lang, citations, started)
+
+    if want_save and parsed.get("ReadingValue") is not None:
+        if want_maint and "create_maintenance_reading" in permitted and parsed.get("MatchedVehicleNumber"):
+            m_args: dict[str, object] = {
+                "vehicleNumber": parsed["MatchedVehicleNumber"],
+                "maintenanceTypeName": parsed.get("MaintenanceTypeHint") or "Service",
+                "serviceDate": parsed.get("BillDate") or req.reference_date,
+                "serviceReading": parsed["ReadingValue"],
+            }
+            if parsed.get("NextServiceReading") is not None:
+                m_args["nextServiceReading"] = parsed["NextServiceReading"]
+            return _ok_tool("create_maintenance_reading", m_args, lang, citations, started)
+        if "update_vehicle_meter_reading" in permitted and parsed.get("MatchedVehicleNumber"):
+            return _ok_tool(
+                "update_vehicle_meter_reading",
+                {"vehicleNumber": parsed["MatchedVehicleNumber"], "readingValue": parsed["ReadingValue"]},
+                lang, citations, started,
+            )
+
+    if not want_save and bool(words & {"what", "show", "read", "extract", "summary", "details", "check", "enna"}):
+        bits = [f"- **Detected Kind:** {mtype or 'photo'}"]
+        if parsed.get("MatchedVehicleNumber"):
+            bits.append(f"- **Vehicle:** {parsed['MatchedVehicleNumber']}")
+        if parsed.get("ReadingValue") is not None:
+            bits.append(f"- **Reading:** {parsed['ReadingValue']} {parsed.get('Unit') or ''}".strip())
+        if parsed.get("BillAmount") is not None:
+            bits.append(f"- **Bill Amount:** ₹{float(parsed['BillAmount']):,.2f} ({parsed.get('PaymentMode') or 'Cash'})")
+        if parsed.get("VendorName"):
+            bits.append(f"- **Vendor:** {parsed['VendorName']}")
+        if parsed.get("DriverName") or parsed.get("LicenseNo"):
+            bits.append(f"- **Driver:** {parsed.get('DriverName') or '-'} | **DL:** {parsed.get('LicenseNo') or '-'}")
+        elapsed = max(1, int((time.perf_counter() - started) * 1000))
+        return AiChatTurnResponse(
+            status="final_answer",
+            reply="**Extracted Data from Attached Photo:**\n" + "\n".join(bits) + "\n\nSay **'save expense'** or **'save meter reading'** to review & confirm.",
+            detected_language=lang.detected_language,
+            citations=citations,
+            usage=AiUsageMetrics(
+                provider_key="local-inbuilt",
+                model_name="trams-inbuilt-ocr",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                estimated_cost_usd=0.0,
+                latency_ms=elapsed,
+            ),
+        )
+    return None
+
+
 def try_resolve_inbuilt(
     req: AiChatTurnRequest,
     lang: LanguageAnalysis,
     citations: list[AiRagCitation],
 ) -> AiChatTurnResponse | None:
     """Zero-token built-in deterministic intent + RAG router safe for Render hosting (no Ollama needed)."""
-    if req.tool_round_outputs or req.media_context or not req.permitted_tools:
+    if req.tool_round_outputs or not req.permitted_tools:
         return None
 
     pref = (req.preferred_provider or "").strip().lower()
@@ -94,11 +247,13 @@ def try_resolve_inbuilt(
     started = time.perf_counter()
     permitted = {t.name for t in req.permitted_tools}
     words = _word_set(f"{lang.normalized_english_hint} {req.message}")
+    if req.media_context:
+        return _try_resolve_attached_media_action(req, lang, citations, words, permitted, started)
     if words & {"quarter", "annual"}:
         return None
-    veh_plate = _extract_vehicle_plate(req.message)
+    veh_plate, ctx_job_key = _resolve_context_vehicle_or_job(req, words, req.message)
     nums = _extract_non_vehicle_numbers(req.message)
-    date_args = _resolve_date_range(lang, req.reference_date, words)
+    date_args = _resolve_date_range(lang, req.reference_date, words, req.message)
 
     # 0. Rate Card creation (4 scopes, multi-line rates, inline numbered answers, or multi-turn) before _WRITE_EXCLUDES
     rate_card_res = try_resolve_rate_card_entry(req, lang, citations, words, permitted, started)
@@ -208,14 +363,17 @@ def try_resolve_inbuilt(
         return _ok_tool("search_roles", {}, lang, citations, started)
 
     # 3b. Operations / Financial / Vehicle Master lookups
-    if words & {"rate"} and words & {"card", "cards"} and "search_rate_cards" in permitted:
+    if (words & {"rate", "rates"}) and (
+        (words & {"card", "cards"})
+        or (veh_plate and not nums and not (words & {"diesel", "petrol", "fuel", "expense", "expenses", "job", "jobs", "salary", "wage", "oil"}))
+    ) and "search_rate_cards" in permitted:
         rc_args: dict[str, object] = {}
         if veh_plate:
             rc_args["vehicleNumber"] = veh_plate
             rc_args["query"] = veh_plate
         else:
             cleaned_rc_q = re.sub(
-                r"\b(?:rate|cards?|list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
+                r"\b(?:rate|rates|cards?|list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
                 r"vehicle|vevhicel|vevicel|vehicel|vechicle|vahicle|vandi|matched|match|any|details?|have|has|is|are|"
                 r"or|not|available|existing|irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|all|please|pls|"
                 r"client|customer)\b",
@@ -228,14 +386,43 @@ def try_resolve_inbuilt(
             if len(cleaned_rc_q) >= 2:
                 rc_args["query"] = cleaned_rc_q
         return _ok_tool("search_rate_cards", rc_args, lang, citations, started)
+
+    def _clean_lookup_q(*extra_stop: str) -> str | None:
+        base_stop = (
+            "list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
+            "any|details?|info|history|records?|record|status|have|has|is|are|all|please|pls|"
+            "irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|my|our"
+        )
+        all_stop = base_stop + ("|" + "|".join(re.escape(s) for s in extra_stop) if extra_stop else "")
+        c = re.sub(rf"\b(?:{all_stop})\b", " ", req.message or "", flags=re.IGNORECASE)
+        c = re.sub(r"[—–\-:,()?]+", " ", c)
+        c = re.sub(r"\s+", " ", c).strip()
+        return c if len(c) >= 2 else None
+
     if words & {"waiting"} and words & {"charge", "charges"} and "search_waiting_charges" in permitted:
-        return _ok_tool("search_waiting_charges", {}, lang, citations, started)
+        w_args: dict[str, object] = {}
+        w_q = ctx_job_key or _clean_lookup_q("waiting", "charge", "charges")
+        if w_q:
+            w_args["query"] = w_q
+        return _ok_tool("search_waiting_charges", w_args, lang, citations, started)
     if words & {"salary"} and words & {"config", "configs", "rule", "rules"} and "search_salary_configs" in permitted:
-        return _ok_tool("search_salary_configs", {}, lang, citations, started)
+        sc_q = _clean_lookup_q("salary", "config", "configs", "rule", "rules", "wage", "wages")
+        return _ok_tool("search_salary_configs", {"query": sc_q} if sc_q else {}, lang, citations, started)
     if (words & {"tally", "tallies", "payout", "payouts"}) and not (words & {"unsettled", "pending"}) and "search_payroll_tallies" in permitted:
-        return _ok_tool("search_payroll_tallies", {}, lang, citations, started)
+        pt_args: dict[str, object] = dict(date_args)
+        pt_q = _clean_lookup_q("tally", "tallies", "payout", "payouts", "payroll", "salary", "wage", "wages", "today", "yesterday", "month", "week")
+        if pt_q:
+            pt_args["query"] = pt_q
+        return _ok_tool("search_payroll_tallies", pt_args, lang, citations, started)
     if words & {"bank"} and words & {"account", "accounts"} and "search_bank_accounts" in permitted:
-        return _ok_tool("search_bank_accounts", {}, lang, citations, started)
+        b_q = _clean_lookup_q("bank", "account", "accounts")
+        return _ok_tool("search_bank_accounts", {"query": b_q} if b_q else {}, lang, citations, started)
+    if words & {"expense", "expenses"} and words & {"category", "categories"} and "search_expense_categories" in permitted:
+        ec_q = _clean_lookup_q("expense", "expenses", "category", "categories")
+        return _ok_tool("search_expense_categories", {"query": ec_q} if ec_q else {}, lang, citations, started)
+    if words & {"maintenance", "maintance", "maintainance", "service"} and words & {"type", "types"} and "search_maintenance_types" in permitted:
+        mt_q = _clean_lookup_q("maintenance", "maintance", "maintainance", "service", "type", "types")
+        return _ok_tool("search_maintenance_types", {"query": mt_q} if mt_q else {}, lang, citations, started)
     if "search_vehicle_masters" in permitted:
         if words & {"category", "categories"} and words & {"vehicle", "vehicles"}:
             return _ok_tool("search_vehicle_masters", {"masterType": "categories"}, lang, citations, started)
@@ -254,7 +441,9 @@ def try_resolve_inbuilt(
             return _ok_tool("search_system_logs", {"logType": "error_logs"}, lang, citations, started)
 
     # 3c. Expense search / summary / report
-    if words & {"expense", "expenses", "selavu", "kharch", "kharcha"}:
+    if words & {"expense", "expenses", "selavu", "kharch", "kharcha"} or (
+        words & {"diesel", "petrol", "fuel", "toll"} and (words & {"evlo", "how", "much", "total", "list", "show", "details", "detail", "check", "history", "summary", "give"} or "?" in (req.message or ""))
+    ):
         if "report" in words and "get_reports_summary" in permitted:
             args = {"reportType": "expenses", **date_args}
             if veh_plate:
@@ -271,6 +460,8 @@ def try_resolve_inbuilt(
                 args["query"] = veh_plate
             elif "diesel" in words:
                 args["query"] = "diesel"
+            elif "petrol" in words:
+                args["query"] = "petrol"
             elif "toll" in words:
                 args["query"] = "toll"
             return _ok_tool("search_expenses", args, lang, citations, started)
@@ -280,34 +471,50 @@ def try_resolve_inbuilt(
         if "get_unsettled_crew" in permitted:
             return _ok_tool("get_unsettled_crew", {}, lang, citations, started)
 
-    if words & {"driver", "drivers"} and words & {"list", "show", "search", "expiring", "expiry", "license", "licence"}:
+    if words & {"driver", "drivers"} and words & {"list", "show", "search", "find", "view", "get", "give", "detail", "details", "info", "check", "expiring", "expiry", "license", "licence"}:
         if "search_drivers" in permitted:
-            return _ok_tool("search_drivers", {}, lang, citations, started)
+            drv_q = _clean_lookup_q("driver", "drivers", "license", "licence", "expiring", "expiry", "date", "dates")
+            return _ok_tool("search_drivers", {"query": drv_q} if drv_q else {}, lang, citations, started)
 
     # 5. Vehicle / Implement lookup
     if (
-        (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "jcb", "fleet"})
-        and not (words & {"job", "jobs", "maintenance", "service", "skip", "not"})
+        (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "tipper", "jcb", "backhoe", "fleet"})
+        and not (words & {"job", "jobs", "maintenance", "maintance", "maintainance", "service", "skip", "not"})
     ):
         if "search_vehicles" in permitted and (
             veh_plate
-            or words & {"list", "show", "search", "find", "status", "km", "hours", "detail", "details", "registered", "all", "current", "check", "available", "what", "my"}
+            or words & {"list", "show", "search", "find", "view", "get", "give", "status", "km", "hours", "detail", "details", "info", "registered", "all", "current", "check", "available", "what", "my"}
+            or words & {"tractor", "lorry", "truck", "tipper", "jcb", "backhoe"}
         ):
-            return _ok_tool("search_vehicles", {"query": veh_plate or ""}, lang, citations, started)
+            v_q = veh_plate or _clean_lookup_q("vehicle", "vehicles", "fleet", "registered", "current", "available", "status", "km", "hours", "what", "which") or ""
+            return _ok_tool("search_vehicles", {"query": v_q}, lang, citations, started)
 
-    if words & {"implement", "implements", "implementation"} and "search_implements" in permitted:
-        if words & {"master", "masters"}:
-            return _ok_tool("search_implements", {"kind": "masters"}, lang, citations, started)
-        return _ok_tool("search_implements", {}, lang, citations, started)
+    imp_code_m = re.search(r"\b(IMP-\d+|\d+[A-Z]{2}\d{2,})\b", req.message or "", re.IGNORECASE)
+    if (words & {"implement", "implements", "implementation", "kalappai", "rotator", "rotavator", "cultivator"} or imp_code_m) and "search_implements" in permitted:
+        is_master_lookup = bool(words & {"master", "masters", "category", "categories"})
+        imp_q = imp_code_m.group(1).upper() if imp_code_m else _clean_lookup_q("implement", "implements", "implementation", "master", "masters", "category", "categories", "asset", "assets")
+        i_args: dict[str, object] = {}
+        if is_master_lookup:
+            i_args["kind"] = "masters"
+        if imp_q:
+            i_args["query"] = imp_q
+        return _ok_tool("search_implements", i_args, lang, citations, started)
 
-    # 6. Client Details, Client Unpaid / Not-Paid Jobs & Rental Jobs lookup
+    # 6. Job Payments, Client Details, Client Unpaid / Not-Paid Jobs & Rental Jobs lookup
+    if words & {"payment", "payments", "collection", "collections"} and not (words & {"salary", "wage", "bata"}) and "search_job_payments" in permitted:
+        p_args: dict[str, object] = dict(date_args)
+        p_q = ctx_job_key or _clean_lookup_q("payment", "payments", "job", "jobs", "collection", "collections", "today", "yesterday", "month", "week")
+        if p_q:
+            p_args["query"] = p_q
+        return _ok_tool("search_job_payments", p_args, lang, citations, started)
+
     has_unpaid_intent = bool(words & {"unpaid", "due", "outstanding", "bakki", "balance"} or ("not" in words and "paid" in words))
     has_client_kw = bool(words & {"client", "clients", "customer", "customers"})
-    if (has_client_kw or (has_unpaid_intent and words & {"job", "jobs", "list", "show", "get", "detail", "details", "balance", "bakki", "due", "against", "evlo", "how", "much"})) and not (
-        words & {"salary", "wage", "wages", "bata", "driver", "drivers", "crew", "report", "reports", "maintenance", "service", "expense", "expenses", "diesel"}
+    if (has_client_kw or (has_unpaid_intent and words & {"job", "jobs", "list", "show", "get", "give", "detail", "details", "info", "balance", "bakki", "due", "against", "evlo", "how", "much"})) and not (
+        words & {"salary", "wage", "wages", "bata", "driver", "drivers", "crew", "report", "reports", "maintenance", "maintance", "service", "expense", "expenses", "diesel"}
     ):
         cleaned_cust = re.sub(
-            r"\b(?:particular|specific|client|clients|customer|customers|against|for|of|the|job|jobs|detail|details|info|profile|statement|not|paid|payed|unpaid|pending|balance|due|outstanding|list|show|get|all|check|find|what|how|much|evlo|kodukkanum|tharanum|is|are|kaattu|sollu|bakki)\b",
+            r"\b(?:particular|specific|client|clients|customer|customers|against|for|of|the|job|jobs|detail|details|info|profile|statement|not|paid|payed|unpaid|pending|balance|due|outstanding|list|show|get|give|all|check|find|what|how|much|evlo|kodukkanum|tharanum|is|are|kaattu|sollu|bakki)\b",
             " ",
             req.message or "",
             flags=re.IGNORECASE,
@@ -330,18 +537,34 @@ def try_resolve_inbuilt(
                 j_args["customerName"] = cust_q
             return _ok_tool("search_jobs", j_args, lang, citations, started)
 
-    if words & {"job", "jobs"} and not (words & {"payment", "payments"}) and "search_jobs" in permitted:
+    if (words & {"job", "jobs"} or ctx_job_key) and not (words & {"payment", "payments"}) and "search_jobs" in permitted:
         args = dict(date_args)
-        if veh_plate:
+        if ctx_job_key:
+            args["query"] = ctx_job_key
+        elif veh_plate:
             args["query"] = veh_plate
+        else:
+            jq = _clean_lookup_q("job", "jobs", "rental", "order", "orders", "today", "yesterday", "month", "week")
+            if jq:
+                args["query"] = jq
         return _ok_tool("search_jobs", args, lang, citations, started)
 
     # 7. Maintenance records
-    if words & {"maintenance", "maintance", "service"} and words & {"history", "records", "list", "last", "due", "check"}:
+    if words & {"maintenance", "maintance", "maintainance", "maintaince", "service"} and (
+        words & {"history", "records", "record", "list", "last", "due", "check", "give", "detail", "details", "show", "view", "get", "status", "info"}
+        or veh_plate
+        or imp_code_m
+    ):
         if "get_maintenance_records" in permitted:
             args = dict(date_args)
             if veh_plate:
                 args["query"] = veh_plate
+            elif imp_code_m:
+                args["query"] = imp_code_m.group(1).upper()
+            else:
+                mq = _clean_lookup_q("maintenance", "maintance", "maintainance", "maintaince", "service", "due", "last", "today", "yesterday", "month", "week")
+                if mq:
+                    args["query"] = mq
             return _ok_tool("get_maintenance_records", args, lang, citations, started)
 
     # 8. Dashboard, Financial, Client Receivables, Expenses & AI Training Reports

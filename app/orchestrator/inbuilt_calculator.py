@@ -80,13 +80,15 @@ def _try_formula_salary(low: str) -> str | None:
     m_month = re.search(r"(?:monthly(?:\s*(?:base|fixed|salary))?|salary\s*monthly)\s*[:=-]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
     m_daily = re.search(r"(\d+(?:\.\d+)?)\s*(?:daily(?:\s*wage)?|override)\s*(?:days?|d)?\s*(?:at|rate|@|rs\.?|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
     if not m_daily:
-        m_daily = re.search(r"(\d+(?:\.\d+)?)\s*days?\s*(?:@|at|rate|wage)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
+        m_daily = re.search(r"(\d+(?:\.\d+)?)\s*days?\s*(?:@|at|rate|wage)\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
+    m_worked = re.search(r"(?:worked|present(?:\s*days)?)\s*[:=-]?\s*(\d+(?:\.\d+)?)\s*(?:days?|d)?\b|(\d+(?:\.\d+)?)\s*days?\s*(?:worked|present)\b", low)
     if not (m_month or m_daily):
         return None
 
     monthly_base = float(m_month.group(1).replace(",", "")) if m_month else 0.0
     daily_days = float(m_daily.group(1)) if m_daily else 0.0
     daily_rate = float(m_daily.group(2).replace(",", "")) if m_daily else 0.0
+    worked_days = float(m_worked.group(1) or m_worked.group(2)) if (m_worked and not m_daily) else None
     if monthly_base <= 0 and daily_rate <= 0:
         return None
 
@@ -100,7 +102,10 @@ def _try_formula_salary(low: str) -> str | None:
     ded_m = re.search(r"(?:withdrawal|advance|fine|deduct(?:ion)?)\s*[:=-]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:withdrawal|advance|fine)", low)
     ded = float((ded_m.group(1) or ded_m.group(2)).replace(",", "")) if ded_m else 0.0
 
-    eff_monthly_days = max(0.0, days_in_month - daily_days)
+    if worked_days is not None:
+        eff_monthly_days = max(0.0, min(float(days_in_month), worked_days))
+    else:
+        eff_monthly_days = max(0.0, days_in_month - daily_days)
     prorated_monthly = round(monthly_base * eff_monthly_days / days_in_month, 2) if monthly_base > 0 else 0.0
     daily_earned = round(daily_days * daily_rate, 2)
     gross = round(prorated_monthly + daily_earned + bata + bonus, 2)
@@ -152,9 +157,44 @@ def _try_formula_maintenance_or_profit(low: str, words: set[str]) -> str | None:
             f"- **Net Profit:** **{_inr(net)}** (**Margin:** `{margin:.1f}%`)"
         )
 
-    # Job billing + waiting calculation: "5 hours rate 1200 waiting 2 hours 200"
+    # Fuel mileage & cost per km: "250 km 50 liters mileage" or "50 liters at 95"
+    lit_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:litres?|liters?|ltrs?|ltr|l)\b", low)
+    dist_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:kms?|kilometers?|kilometres?)\b", low)
+    if lit_m and dist_m and words & (_CALC_TRIGGERS | {"mileage", "average", "avg", "diesel", "petrol", "fuel"}):
+        liters = float(lit_m.group(1))
+        km = float(dist_m.group(1))
+        if liters > 0 and km > 0:
+            mileage = round(km / liters, 2)
+            rate_l_m = re.search(r"(?:rate|at|@|price)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\b", low)
+            cost_line = ""
+            if rate_l_m:
+                l_rate = float(rate_l_m.group(1))
+                total_fuel = round(liters * l_rate, 2)
+                cpk = round(total_fuel / km, 2)
+                cost_line = f"\n- **Total Fuel Spend:** **{_inr(total_fuel)}** | **Cost per KM:** **{_inr(cpk)}/km**"
+            return (
+                "**Vehicle Mileage Calculation:**\n"
+                f"- **Formula:** `{km:g} km / {liters:g} L` = **{mileage:g} km/litre**{cost_line}"
+            )
+
+    # Percentage driver share + bata: "job 8000 driver 20% 300 bata"
+    pct_m = re.search(r"(\d+(?:\.\d+)?)\s*%", low)
+    base_amt_m = re.search(r"(?:job(?:\s*amount)?|amount|bill|total)\s*[:=-]?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
+    if pct_m and base_amt_m:
+        pct = float(pct_m.group(1))
+        job_amt = float(base_amt_m.group(1).replace(",", ""))
+        share = round(job_amt * pct / 100.0, 2)
+        bata_m = re.search(r"(?:(\d+(?:,\d{3})*(?:\.\d+)?)\s*bata|bata\s*[:=-]?\s*(\d+(?:,\d{3})*(?:\.\d+)?))", low)
+        bata = float((bata_m.group(1) or bata_m.group(2)).replace(",", "")) if bata_m else 0.0
+        return (
+            "**Crew Percentage Share & Bata Calculation:**\n"
+            f"- **Share:** `{pct:g}% × {_inr(job_amt)}` = **{_inr(share)}**"
+            + (f" + **Bata:** {_inr(bata)} = **{_inr(share + bata)}**" if bata > 0 else "")
+        )
+
+    # Job billing + waiting + discount + paid -> balance calculation: "6 hours rate 1200 waiting 300 discount 500 paid 5000"
     qty_m = re.search(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|days?|acres?|trips?|kms?|km|litres?|liters?|l)\s*(?:at|@|rate)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
-    if qty_m and words & (_CALC_TRIGGERS | {"waiting", "rate", "cost", "total"}):
+    if qty_m and words & (_CALC_TRIGGERS | {"waiting", "rate", "cost", "total", "discount", "balance", "paid"}):
         q = float(qty_m.group(1))
         r = float(qty_m.group(3).replace(",", ""))
         unit = qty_m.group(2)
@@ -165,14 +205,23 @@ def _try_formula_maintenance_or_profit(low: str, words: set[str]) -> str | None:
             wq = float(wait_m.group(1))
             wr = float(wait_m.group(2).replace(",", "")) if wait_m.group(2) else 1.0
             wait_amt = round(wq * wr, 2) if wait_m.group(2) else wq
-        total = round(base + wait_amt, 2)
+        disc_m = re.search(r"discount\s*[:=-]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
+        disc_amt = float(disc_m.group(1).replace(",", "")) if disc_m else 0.0
+        paid_m = re.search(r"paid\s*[:=-]?\s*(\d+(?:,\d{3})*(?:\.\d+)?)", low)
+        paid_amt = float(paid_m.group(1).replace(",", "")) if paid_m else None
+        total = round(max(0.0, base + wait_amt - disc_amt), 2)
         lines = [
             f"**{unit.capitalize()} Cost / Billing Calculation:**",
             f"- **Base:** `{q:g} {unit} × {_inr(r)}` = **{_inr(base)}**",
         ]
         if wait_amt > 0:
             lines.append(f"- **Waiting Charge:** +{_inr(wait_amt)}")
-        lines.append(f"- **Total:** **{_inr(total)}**")
+        if disc_amt > 0:
+            lines.append(f"- **Discount:** -{_inr(disc_amt)}")
+        lines.append(f"- **Net Total:** **{_inr(total)}**")
+        if paid_amt is not None:
+            bal = round(max(0.0, total - paid_amt), 2)
+            lines.append(f"- **Paid:** {_inr(paid_amt)} | **Remaining Balance:** **{_inr(bal)}**")
         return "\n".join(lines)
 
     return None
