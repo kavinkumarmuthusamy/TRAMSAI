@@ -379,6 +379,7 @@ _TOOL_LABELS = {
     "get_expense_and_profit_calculation": "Expense & Profit Calculation",
     "get_maintenance_due_calculation": "Maintenance Service Calculation",
     "query_unified_report": "Joined Cross-Table Report",
+    "search_entities": "Matching Fleet Records",
 }
 
 
@@ -590,6 +591,14 @@ def _format_item_line(index: int, raw_row: dict[str, Any], tool_name: str) -> st
         or row.get("VehicleNumber")
         or f"#{row.get('Id', index)}"
     )
+    if tool_name == "search_entities":
+        ent_type = row.get("Type") or "Record"
+        ent_title = row.get("Title") or row.get("Name") or f"#{row.get('Id', index)}"
+        ent_sub = row.get("Subtitle")
+        parts = [str(ent_sub)] if ent_sub else []
+        _with_tenant(parts)
+        return f"{index}. **{ent_type}: {ent_title}**" + (f"\n  - {' | '.join(parts)}" if parts else "")
+
     if code_prefix and str(code_prefix) not in str(main_label):
         label = f"{code_prefix} — {main_label}"
     else:

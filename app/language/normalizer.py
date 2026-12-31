@@ -2,6 +2,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from app.language.fuzzy_corrector import correct_fleet_text
+
 _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 _HINDI_RE = re.compile(r"[\u0900-\u097F]")
 
@@ -303,7 +305,8 @@ def normalize_user_query(text: str, requested_language: str, reference_date_iso:
             effective_lang = req
 
     # Expand Tanglish/Tamil/Hindi terms into clean English semantic hints
-    hint = _INDIAN_CURRENCY_COMMA_RE.sub(r"\1\2", raw)
+    # Apply safe spelling & voice-mishear correction while preserving Tamil/Hindi scripts, plates, codes & names
+    hint = correct_fleet_text(_INDIAN_CURRENCY_COMMA_RE.sub(r"\1\2", raw))
     # Only expand 'mani' to hours when preceded by a digit (so the Tamil name 'Mani' stays intact)
     hint = re.sub(r"\b(\d+(?:\.\d+)?)\s*mani\b", r"\1 hours", hint, flags=re.IGNORECASE)
     for term, eng in _TAMIL_HINTS.items():

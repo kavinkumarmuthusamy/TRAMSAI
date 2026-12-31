@@ -24,6 +24,28 @@ from app.schemas import (
 )
 
 
+def summarize_provider_error(raw: str) -> str:
+    """Produces a clean, non-technical summary of an upstream AI HTTP error (never dumps raw JSON)."""
+    low = (raw or "").lower()
+    if "429" in low or "quota" in low or "exceeded" in low or "billing" in low or "no credits" in low:
+        return "Quota limit reached"
+    if "402" in low or "insufficient balance" in low or "insufficient_balance" in low:
+        return "Insufficient balance"
+    if "credit balance" in low or "too low" in low:
+        return "Credits unavailable"
+    if "function_declarations" in low or "schema" in low or "invalid_argument" in low:
+        return "Request format error"
+    if "400" in low:
+        return "Request unavailable"
+    if "401" in low or "403" in low or "api key" in low:
+        return "Invalid credentials"
+    if "404" in low or "no longer available" in low:
+        return "Model unavailable"
+    if "timeout" in low or "timed out" in low:
+        return "Timed out"
+    return "Temporarily unavailable"
+
+
 class ProviderRegistry:
     """Resolves configured AI providers and executes explicit opt-in failover across enabled providers."""
 
@@ -183,15 +205,15 @@ class ProviderRegistry:
                 notice: str | None = None
                 if idx > 0 and failures:
                     notice = (
-                        f"{primary.display_name} failed ({failures[0]}); "
-                        f"answered transparently using {provider.display_name} ({provider.model_name})."
+                        f"{primary.display_name} failed ({summarize_provider_error(failures[0])}); "
+                        f"answered using {provider.display_name} ({provider.model_name})."
                     )
                 return result, notice
             except ProviderInvocationError as exc:
-                failures.append(str(exc)[:140])
+                failures.append(f"{provider.display_name}: {summarize_provider_error(str(exc))}")
                 continue
 
-        raise ProviderInvocationError("All configured AI providers failed: " + " | ".join(failures))
+        raise ProviderInvocationError("AI providers are currently unavailable (" + " · ".join(failures) + ").")
 
     async def extract_vision_with_failover(
         self,
@@ -227,18 +249,6 @@ class ProviderRegistry:
             )
             return mt == "unknown" or (not has_val and conf < 0.65)
 
-        def _summarize_provider_err(raw: str) -> str:
-            low = raw.lower()
-            if "429" in low or "quota" in low or "exceeded" in low or "billing" in low:
-                return "Quota limit reached"
-            if "credit balance" in low or "insufficient" in low or "400" in low:
-                return "Credits unavailable"
-            if "401" in low or "403" in low or "api key" in low:
-                return "Invalid credentials"
-            if "timeout" in low or "timed out" in low:
-                return "Timed out"
-            return "Unavailable"
-
         for idx, provider in enumerate(candidates):
             try:
                 sig = inspect.signature(provider.extract_meter_json)
@@ -258,23 +268,23 @@ class ProviderRegistry:
                 notice: str | None = None
                 if idx > 0 and failures:
                     notice = (
-                        f"{primary.display_name} was unavailable ({_summarize_provider_err(failures[0])}); "
+                        f"{primary.display_name} was unavailable ({summarize_provider_error(failures[0])}); "
                         f"extracted using {provider.display_name} ({provider.model_name})."
                     )
                 if _is_weak_vision_result(parsed) and idx + 1 < len(candidates):
                     if best_partial is None:
                         best_partial = (parsed, usage, notice)
-                    failures.append(f"{provider.display_name} returned incomplete extraction")
+                    failures.append(f"{provider.display_name}: incomplete extraction")
                     continue
                 return parsed, usage, notice
             except ProviderInvocationError as exc:
-                failures.append(str(exc)[:140])
+                failures.append(f"{provider.display_name}: {summarize_provider_error(str(exc))}")
                 continue
 
         if best_partial is not None:
             return best_partial
 
-        raise ProviderInvocationError("All configured Vision AI providers failed: " + " | ".join(failures))
+        raise ProviderInvocationError("Vision AI providers are currently unavailable (" + " · ".join(failures) + ").")
 
     async def complete_json_multi_ai(
         self,

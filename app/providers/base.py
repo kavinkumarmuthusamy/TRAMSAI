@@ -40,6 +40,8 @@ def sanitize_schema_for_llm(schema: dict[str, Any]) -> dict[str, Any]:
             cleaned[k] = v
     if "type" not in cleaned and "properties" in cleaned:
         cleaned["type"] = "object"
+    if cleaned.get("type") == "array" and not isinstance(cleaned.get("items"), dict):
+        cleaned["items"] = {"type": "object"}
     return cleaned
 
 

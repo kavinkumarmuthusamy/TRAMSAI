@@ -3,6 +3,11 @@ import json
 import re
 import time
 
+from app.language.fuzzy_corrector import (
+    correct_fleet_text,
+    correct_words,
+    is_fuzzy_domain_noise_word,
+)
 from app.language.normalizer import LanguageAnalysis
 from app.orchestrator.inbuilt_calculator import try_resolve_calculation_query
 from app.orchestrator.inbuilt_rate_card_parser import try_resolve_rate_card_entry
@@ -32,6 +37,45 @@ _MONTH_NAMES = {
     "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
     "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
     "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+
+_KNOWN_BRAND_TOKENS: dict[str, str] = {
+    "swaraj": "Swaraj",
+    "mahindra": "Mahindra",
+    "kubota": "Kubota",
+    "sonalika": "Sonalika",
+    "eicher": "Eicher",
+    "tata": "Tata",
+    "leyland": "Ashok Leyland",
+    "ashok": "Ashok Leyland",
+    "deere": "John Deere",
+    "maruti": "Maruti",
+    "suzuki": "Suzuki",
+    "hyundai": "Hyundai",
+    "bharatbenz": "BharatBenz",
+    "escorts": "Escorts",
+    "farmtrac": "Farmtrac",
+    "powertrac": "Powertrac",
+    "massey": "Massey Ferguson",
+    "ferguson": "Massey Ferguson",
+    "tafe": "TAFE",
+    "yanmar": "Yanmar",
+}
+
+_GENERIC_VEH_TYPES = {"tractor", "tractors", "lorry", "truck", "tipper", "jcb", "backhoe", "harvester", "trailer"}
+
+
+_NON_ENTITY_STOPWORDS = {
+    "hi", "hello", "hey", "bye", "thanks", "thank", "ok", "okay", "yes", "no", "yeah", "nope",
+    "please", "pls", "sorry", "help", "guide", "explain", "how", "what", "why", "when", "where",
+    "who", "which", "compare", "vs", "good", "morning", "afternoon", "evening", "night",
+    "cancel", "confirm", "reset", "clear", "stop", "start", "open", "close", "test", "ping",
+    "debug", "check", "tell", "show", "list", "give", "find", "search", "summary", "overview",
+    "total", "status", "report", "reports", "seri", "sari", "aama", "venam", "illa", "enna",
+    "epdi", "evlo", "unknown", "nothing", "anything", "something", "everything", "time", "date",
+    "today", "yesterday", "tomorrow", "month", "week", "year", "weather", "rain", "distance",
+    "pincode", "holiday", "holidays",
 }
 
 
@@ -295,7 +339,8 @@ def try_resolve_inbuilt(
 
     started = time.perf_counter()
     permitted = {t.name for t in req.permitted_tools}
-    words = _word_set(f"{lang.normalized_english_hint} {req.message}")
+    corrected_msg = correct_fleet_text(req.message)
+    words = correct_words(_word_set(f"{lang.normalized_english_hint} {corrected_msg} {req.message}"))
     if req.media_context:
         return _try_resolve_attached_media_action(req, lang, citations, words, permitted, started)
     if words & {"quarter", "annual"}:
@@ -303,6 +348,19 @@ def try_resolve_inbuilt(
     veh_plate, ctx_job_key = _resolve_context_vehicle_or_job(req, words, req.message)
     nums = _extract_non_vehicle_numbers(req.message)
     date_args = _resolve_date_range(lang, req.reference_date, words, req.message)
+
+    def _clean_lookup_q(*extra_stop: str) -> str | None:
+        base_stop = (
+            "list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
+            "any|details?|info|history|records?|record|status|have|has|is|are|all|please|pls|"
+            "irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|my|our|me|by|from|name|names"
+        )
+        all_stop = base_stop + ("|" + "|".join(re.escape(s) for s in extra_stop) if extra_stop else "")
+        c = re.sub(rf"\b(?:{all_stop})\b", " ", corrected_msg or req.message or "", flags=re.IGNORECASE)
+        c = re.sub(r"[—–\-:,()?]+", " ", c)
+        kept = [tok for tok in c.split() if not is_fuzzy_domain_noise_word(tok)]
+        res = re.sub(r"\s+", " ", " ".join(kept)).strip()
+        return res if len(res) >= 2 else None
 
     # 0. Rate Card creation (4 scopes, multi-line rates, inline numbered answers, or multi-turn) before _WRITE_EXCLUDES
     rate_card_res = try_resolve_rate_card_entry(req, lang, citations, words, permitted, started)
@@ -390,14 +448,20 @@ def try_resolve_inbuilt(
         "report", "config", "configs", "rule", "rules", "job", "jobs", "expense",
         "expenses", "maintenance", "service", "payment", "payments", "expiring", "expiry", "license", "licence",
     }
-    if matched_role and not (words & role_collision_words) and (
+    has_unpaid_cue = bool(words & {"unpaid", "due", "outstanding", "bakki", "balance"} or ("not" in words and "paid" in words))
+    if matched_role and not (words & role_collision_words) and not (matched_role == "Client" and has_unpaid_cue and "role" not in words and "user" not in words) and (
         words & {"role", "roles", "user", "users", "list", "show", "all", "members", "staff", "get", "check", "find"}
         or matched_role in {"Owner", "Loader", "Operator", "Helper", "Conductor", "Developer"}
     ):
         if matched_role == "Driver" and "search_drivers" in permitted and "role" not in words and "user" not in words:
-            return _ok_tool("search_drivers", {}, lang, citations, started)
-        if matched_role == "Client" and "search_customers" in permitted and "role" not in words and "user" not in words:
-            return _ok_tool("search_customers", {}, lang, citations, started)
+            drv_q = _clean_lookup_q("driver", "drivers", "license", "licence", "expiring", "expiry", "date", "dates")
+            return _ok_tool("search_drivers", {"query": drv_q} if drv_q else {}, lang, citations, started)
+        if matched_role == "Client" and "role" not in words and "user" not in words:
+            c_q = _clean_lookup_q("client", "clients", "customer", "customers", "profile", "statement", "against", "particular", "specific")
+            if c_q and "get_client_details" in permitted:
+                return _ok_tool("get_client_details", {"customerName": c_q}, lang, citations, started)
+            if "search_customers" in permitted:
+                return _ok_tool("search_customers", {"query": c_q} if c_q else {}, lang, citations, started)
         if "search_users" in permitted:
             return _ok_tool("search_users", {"roleName": matched_role}, lang, citations, started)
         if matched_role == "Driver" and "search_drivers" in permitted:
@@ -423,11 +487,11 @@ def try_resolve_inbuilt(
         else:
             cleaned_rc_q = re.sub(
                 r"\b(?:rate|rates|cards?|list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
-                r"vehicle|vevhicel|vevicel|vehicel|vechicle|vahicle|vandi|matched|match|any|details?|have|has|is|are|"
+                r"vehicle|vehicles|vevhicel|vevicel|vehicel|vechicle|vahicle|vandi|matched|match|any|details?|have|has|is|are|"
                 r"or|not|available|existing|irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|all|please|pls|"
                 r"client|customer)\b",
                 " ",
-                req.message or "",
+                corrected_msg or req.message or "",
                 flags=re.IGNORECASE,
             )
             cleaned_rc_q = re.sub(r"[—–\-:,()?]+", " ", cleaned_rc_q)
@@ -435,18 +499,6 @@ def try_resolve_inbuilt(
             if len(cleaned_rc_q) >= 2:
                 rc_args["query"] = cleaned_rc_q
         return _ok_tool("search_rate_cards", rc_args, lang, citations, started)
-
-    def _clean_lookup_q(*extra_stop: str) -> str | None:
-        base_stop = (
-            "list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
-            "any|details?|info|history|records?|record|status|have|has|is|are|all|please|pls|"
-            "irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|my|our"
-        )
-        all_stop = base_stop + ("|" + "|".join(re.escape(s) for s in extra_stop) if extra_stop else "")
-        c = re.sub(rf"\b(?:{all_stop})\b", " ", req.message or "", flags=re.IGNORECASE)
-        c = re.sub(r"[—–\-:,()?]+", " ", c)
-        c = re.sub(r"\s+", " ", c).strip()
-        return c if len(c) >= 2 else None
 
     if words & {"waiting"} and words & {"charge", "charges"} and "search_waiting_charges" in permitted:
         w_args: dict[str, object] = {}
@@ -473,13 +525,16 @@ def try_resolve_inbuilt(
         mt_q = _clean_lookup_q("maintenance", "maintance", "maintainance", "service", "type", "types")
         return _ok_tool("search_maintenance_types", {"query": mt_q} if mt_q else {}, lang, citations, started)
     if "search_vehicle_masters" in permitted:
-        if words & {"category", "categories"} and words & {"vehicle", "vehicles"}:
-            return _ok_tool("search_vehicle_masters", {"masterType": "categories"}, lang, citations, started)
-        if words & {"brand", "brands"} and words & {"vehicle", "vehicles"}:
-            return _ok_tool("search_vehicle_masters", {"masterType": "brands"}, lang, citations, started)
+        if words & {"category", "categories"} and not (words & {"implement", "implements", "expense", "expenses", "driver", "client", "customer", "job", "salary", "payment", "maintenance"}):
+            if words & {"vehicle", "vehicles", "list", "show", "all", "get", "view", "display", "what", "which"} or len(words) <= 3:
+                return _ok_tool("search_vehicle_masters", {"masterType": "categories"}, lang, citations, started)
+        if words & {"brand", "brands"} and not (words & {"implement", "implements", "expense", "expenses", "driver", "client", "customer", "job", "salary", "payment", "maintenance"}):
+            br_q = _clean_lookup_q("brand", "brands", "vehicle", "vehicles", "list", "show", "all", "get", "view", "display", "what", "which", "available")
+            if veh_plate or br_q or words & {"vehicle", "vehicles", "list", "show", "all", "get", "view", "display", "what", "which", "available"} or len(words) <= 3:
+                return _ok_tool("search_vehicle_masters", {"masterType": "brands", **({"query": br_q} if br_q else {})}, lang, citations, started)
         if words & {"fuel"} and words & {"type", "types"}:
             return _ok_tool("search_vehicle_masters", {"masterType": "fuel_types"}, lang, citations, started)
-        if words & {"vehicle"} and words & {"type", "types"}:
+        if words & {"vehicle", "vehicles"} and words & {"type", "types"}:
             return _ok_tool("search_vehicle_masters", {"masterType": "types"}, lang, citations, started)
     if "search_system_logs" in permitted:
         if words & {"login"} and words & {"history", "log", "logs"}:
@@ -520,9 +575,47 @@ def try_resolve_inbuilt(
         if "get_unsettled_crew" in permitted:
             return _ok_tool("get_unsettled_crew", {}, lang, citations, started)
 
-    if words & {"driver", "drivers"} and words & {"list", "show", "search", "find", "view", "get", "give", "detail", "details", "info", "check", "expiring", "expiry", "license", "licence"}:
-        if "search_drivers" in permitted:
-            drv_q = _clean_lookup_q("driver", "drivers", "license", "licence", "expiring", "expiry", "date", "dates")
+    # 3d. Additional documents / attachments lookup guidance (never dumps to failing cloud providers)
+    if (words & {"document", "documents", "attachment", "attachments"}) and not (words & {"job", "jobs", "rate", "salary", "maintenance"}):
+        if words & {"driver", "drivers", "license", "licence"} and "search_drivers" in permitted:
+            drv_q = _clean_lookup_q("driver", "drivers", "document", "documents", "additional", "attachment", "attachments", "license", "licence")
+            return _ok_tool("search_drivers", {"query": drv_q} if drv_q else {}, lang, citations, started)
+        if words & {"bill", "bills", "receipt", "expense", "expenses", "invoice"} and "search_expenses" in permitted:
+            exp_args = dict(date_args)
+            if veh_plate:
+                exp_args["query"] = veh_plate
+            return _ok_tool("search_expenses", exp_args, lang, citations, started)
+        if veh_plate and "search_vehicles" in permitted:
+            return _ok_tool("search_vehicles", {"query": veh_plate}, lang, citations, started)
+        elapsed = max(1, int((time.perf_counter() - started) * 1000))
+        return AiChatTurnResponse(
+            status="final_answer",
+            reply=(
+                "**Where to manage Additional Documents in TRAMS:**\n"
+                "- **Vehicle Documents** (RC, Insurance, Permit, Fitness): Open **Vehicles** → select a vehicle → **Documents**.\n"
+                "- **Driver Documents** (Driving License / ID): Open **Drivers** → edit driver profile.\n"
+                "- **Expense Bills & Receipts**: Open **Expenses** or tap the **camera icon** inside this chat to scan a bill, meter, or asset photo.\n\n"
+                "Share a **vehicle number**, **driver name**, or **expense date** if you want me to check that record right away."
+            ),
+            detected_language=lang.detected_language,
+            citations=citations,
+            usage=AiUsageMetrics(
+                provider_key="local-inbuilt",
+                model_name="trams-inbuilt-nlp",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                estimated_cost_usd=0.0,
+                latency_ms=elapsed,
+            ),
+        )
+
+    if (words & {"driver", "drivers"}) and not (words & {"salary", "wage", "wages", "bata", "payout", "unsettled", "pending", "role", "user", "users"}):
+        drv_q = _clean_lookup_q("driver", "drivers", "license", "licence", "expiring", "expiry", "date", "dates", "phone", "number", "contact")
+        if (
+            words & {"list", "show", "search", "find", "view", "get", "give", "detail", "details", "info", "check", "expiring", "expiry", "license", "licence", "all", "phone", "number", "contact"}
+            or drv_q
+        ) and "search_drivers" in permitted:
             return _ok_tool("search_drivers", {"query": drv_q} if drv_q else {}, lang, citations, started)
 
     # 4b. Plate RTO Decode / 3rd-Party AI Asset Spec Enrichment ("TN36AT4609 rto specs", "Tata Nexon EV details", "3rd party ai Swaraj 855")
@@ -535,17 +628,27 @@ def try_resolve_inbuilt(
             en_args["vehicleNumber"] = veh_plate
         return _ok_tool("enrich_asset_specs", en_args, lang, citations, started)
 
-    # 5. Vehicle / Implement lookup
+    # 5. Vehicle / Brand / Implement lookup
+    matched_brand_name = next((b_label for b_key, b_label in _KNOWN_BRAND_TOKENS.items() if b_key in words), None)
+    veh_q_hint = _clean_lookup_q("vehicle", "vehicles", "fleet", "registered", "current", "available", "status", "km", "hours", "what", "which")
     if (
-        (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "tipper", "jcb", "backhoe", "fleet"})
-        and not (words & {"job", "jobs", "maintenance", "maintance", "maintainance", "service", "skip", "not"})
+        (words & {"vehicle", "vehicles", "tractor", "lorry", "truck", "tipper", "jcb", "backhoe", "fleet"} or matched_brand_name)
+        and not (words & {"job", "jobs", "maintenance", "maintance", "maintainance", "service", "skip", "not", "expense", "expenses", "diesel", "petrol", "rate", "salary", "payment"})
     ):
         if "search_vehicles" in permitted and (
             veh_plate
+            or matched_brand_name
+            or veh_q_hint
             or words & {"list", "show", "search", "find", "view", "get", "give", "status", "km", "hours", "detail", "details", "info", "registered", "all", "current", "check", "available", "what", "my"}
             or words & {"tractor", "lorry", "truck", "tipper", "jcb", "backhoe"}
         ):
-            v_q = veh_plate or _clean_lookup_q("vehicle", "vehicles", "fleet", "registered", "current", "available", "status", "km", "hours", "what", "which") or ""
+            if veh_plate:
+                v_q = veh_plate
+            elif matched_brand_name:
+                # Prefer brand name alone so 'swarj tracter' matches 'Swaraj' cleanly in SQL LIKE search
+                v_q = matched_brand_name
+            else:
+                v_q = veh_q_hint or ""
             return _ok_tool("search_vehicles", {"query": v_q}, lang, citations, started)
 
     imp_code_m = re.search(r"\b(IMP-\d+|\d+[A-Z]{2}\d{2,})\b", req.message or "", re.IGNORECASE)
@@ -573,13 +676,14 @@ def try_resolve_inbuilt(
         words & {"salary", "wage", "wages", "bata", "driver", "drivers", "crew", "report", "reports", "maintenance", "maintance", "service", "expense", "expenses", "diesel"}
     ):
         cleaned_cust = re.sub(
-            r"\b(?:particular|specific|client|clients|customer|customers|against|for|of|the|job|jobs|detail|details|info|profile|statement|not|paid|payed|unpaid|pending|balance|due|outstanding|list|show|get|give|all|check|find|what|how|much|evlo|kodukkanum|tharanum|is|are|kaattu|sollu|bakki)\b",
+            r"\b(?:particular|specific|client|clients|customer|customers|against|for|of|the|job|jobs|detail|details|info|profile|statement|not|paid|payed|unpaid|pending|balance|due|outstanding|list|show|get|give|all|check|find|what|how|much|evlo|kodukkanum|tharanum|is|are|kaattu|sollu|bakki|phone|number|contact|please|pls|my|our)\b",
             " ",
-            req.message or "",
+            corrected_msg or req.message or "",
             flags=re.IGNORECASE,
         )
         cleaned_cust = re.sub(r"[:,\-?]+", " ", cleaned_cust)
-        cleaned_cust = re.sub(r"\s+", " ", cleaned_cust).strip()
+        kept_cust = [tok for tok in cleaned_cust.split() if not is_fuzzy_domain_noise_word(tok)]
+        cleaned_cust = re.sub(r"\s+", " ", " ".join(kept_cust)).strip()
         cust_q = cleaned_cust if len(cleaned_cust) >= 2 else ""
 
         if "get_client_details" in permitted and (has_client_kw or cust_q):
@@ -670,5 +774,22 @@ def try_resolve_inbuilt(
                 latency_ms=elapsed,
             ),
         )
+
+    # 10. Bare 1-3 word entity name lookup (e.g. "saraj", "sawraj", "kavinkumar", "kavein kumar", "kavin", "kumar")
+    bare_raw = (req.message or "").strip()
+    bare_tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9\-_]*", bare_raw)
+    if (
+        "search_entities" in permitted
+        and "?" not in bare_raw
+        and not re.search(r"[\u0B80-\u0BFF\u0900-\u097F]", bare_raw)
+        and 1 <= len(bare_tokens) <= 3
+        and len(bare_raw) >= 3
+        and not all(tok.isdigit() for tok in bare_tokens)
+        and not any(tok.lower() in _NON_ENTITY_STOPWORDS for tok in bare_tokens)
+        and not any(tok.lower() in _WRITE_EXCLUDES for tok in bare_tokens)
+        and not lang.resolved_dates
+    ):
+        bare_q = _clean_lookup_q("name", "profile", "info", "detail", "details") or corrected_msg or bare_raw
+        return _ok_tool("search_entities", {"query": bare_q}, lang, citations, started)
 
     return None
