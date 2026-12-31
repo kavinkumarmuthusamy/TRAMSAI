@@ -2,6 +2,7 @@ import json
 from typing import Any
 
 from app.language.normalizer import normalize_user_query
+from app.orchestrator.inbuilt_open_data import try_resolve_open_data
 from app.orchestrator.inbuilt_solver import try_resolve_inbuilt
 from app.orchestrator.local_learner import (
     format_tool_outputs_locally,
@@ -89,6 +90,11 @@ async def run_chat_turn(
             if local_hit.status == "tool_calls":
                 local_hit.citations = []
             return local_hit
+
+    if not bypass_cache and not req.tool_round_outputs:
+        open_data_hit = await try_resolve_open_data(req, lang, settings)
+        if open_data_hit is not None:
+            return open_data_hit
 
     if inbuilt_ai_enabled and not bypass_cache and not req.tool_round_outputs:
         inbuilt_hit = try_resolve_inbuilt(req, lang, citations)

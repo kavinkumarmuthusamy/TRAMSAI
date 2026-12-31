@@ -93,7 +93,7 @@ _SALARY_BASIS_MAP = (
 
 _USER_PROMPT = (
     "To add a new user / member in TRAMS, please provide:\n\n"
-    "1. **Full Name** (e.g., Murugan, Ravi, Mani)\n"
+    "1. **Full Name** (e.g., Alex Carter, Jordan Lee, Sam Patel)\n"
     "2. **Role** *(Client/Customer, Driver, Loader/Unloader, Operator, Helper, Conductor, or Owner)*\n"
     "3. **Mobile Number** (10-digit phone number)\n"
     "4. **Email & Address** *(optional — email is auto-generated if omitted)*\n"
@@ -103,17 +103,17 @@ _USER_PROMPT = (
 
 _EXPENSE_PROMPT = (
     "To add an expense in TRAMS, please provide:\n\n"
-    "1. **Title** (e.g., Diesel Fill, Toll Fee, Tyre Repair)\n"
+    "1. **Title** (e.g., Fuel Fill, Toll Fee, Tyre Repair)\n"
     "2. **Category** *(Fuel, Maintenance, Toll, Food, Office, Other)*\n"
     "3. **Amount (INR)** *(e.g., 2500)*\n"
-    "4. **Vehicle Number** *(optional — or leave as General)*\n"
+    "4. **Vehicle / Asset Number** *(optional — or leave as General)*\n"
     "5. **Payment Mode & Date** *(Cash, UPI, Bank Transfer, Card; defaults to today)*\n\n"
     "Once you share these details, I will show an orange confirmation card to review and save!"
 )
 
 _PAYMENT_PROMPT = (
     "To record a job payment in TRAMS, please provide:\n\n"
-    "1. **Job Key or Customer Name** (e.g., JOB-0005 or Murugan)\n"
+    "1. **Job Key or Customer Name** (e.g., JOB-0001 or Sample Client)\n"
     "2. **Collected Amount (INR)** *(e.g., 5000)*\n"
     "3. **Payment Method** *(Cash, UPI, Bank Transfer, Card, Cheque)*\n"
     "4. **Settlement Status** *(Partially_Paid or Fully_Paid; optional discount)*\n\n"
@@ -122,7 +122,7 @@ _PAYMENT_PROMPT = (
 
 _SALARY_CONFIG_PROMPT = (
     "To configure a salary / wage rule in TRAMS, please provide:\n\n"
-    "1. **Staff Name or Role** *(e.g., Driver Ravi, Loader/Unloader Mani, or Role-wide)*\n"
+    "1. **Staff Name or Role** *(e.g., Driver Alex, Loader Sam, or Role-wide)*\n"
     "2. **Salary Basis** *(Daily_Wage, Monthly_Fixed, Per_Hour, Per_Trip, Per_Km, Per_Ton, Percentage_Of_Job_Amount, Fixed_Per_Job)*\n"
     "3. **Rate / Amount** *(INR or %, e.g., 800)*\n"
     "4. **Default Bata / Allowance** *(optional, in INR)*\n"
@@ -132,7 +132,7 @@ _SALARY_CONFIG_PROMPT = (
 
 _SALARY_PAYOUT_PROMPT = (
     "To record a crew salary / wage payout, please provide:\n\n"
-    "1. **Driver / Loader / Staff Name** (e.g., Ravi or Mani)\n"
+    "1. **Driver / Loader / Staff Name** (e.g., Alex or Sam)\n"
     "2. **Transaction Type** *(Salary, Bonus, Withdrawal, or Fine)*\n"
     "3. **Amount (INR)** *(e.g., 1500)*\n"
     "4. **Incentive / Bata (INR)** *(optional, e.g., 200)*\n\n"
@@ -524,17 +524,17 @@ def _try_expense_entry(
 
 
 _VEHICLE_PROMPT = (
-    "To add a new vehicle in TRAMS, please provide (or upload 1-3 vehicle photos in **Meter / Vehicle / Bill**):\n\n"
-    "1. **Vehicle Registration Number** (e.g., TN36BT9246, TN36AT4609)\n"
-    "2. **Vehicle Type & Brand** *(e.g., Tractor - Mahindra NOVO 755 DI, Swaraj 855 FE, Lorry - Ashok Leyland)*\n"
-    "3. **Fuel Type & Meter Reading** *(Diesel/Petrol; optional current hours/km e.g., 1732.5)*\n\n"
+    "To add a new vehicle or fleet unit in TRAMS, please provide (or upload 1-3 photos in **Meter / Vehicle / Bill**):\n\n"
+    "1. **Vehicle / Asset Number or Name** (e.g., AB12CD3456, Express 12674, or TRK-104)\n"
+    "2. **Vehicle Type & Brand** *(e.g., Tractor, Lorry, Train, Crane + Brand / Maker)*\n"
+    "3. **Fuel Type & Meter Reading** *(Diesel/Petrol/Electric/CNG; optional current hours/km e.g., 1250)*\n\n"
     "Once shared, I will auto-fill Category, Type, Brand & Fuel and open an orange confirmation card!"
 )
 
 _IMPLEMENT_PROMPT = (
-    "To add a new implement asset in TRAMS, please provide (or upload 1-3 photos in **Meter / Vehicle / Bill**):\n\n"
-    "1. **Implement Category / Master** *(e.g., Rotavator, Kalappai, Spring Cultivator, Trailer)*\n"
-    "2. **Implement Display Name** *(e.g., SV Gear Drive Rotavator, 3 Tyne Kalappai)*\n"
+    "To add a new implement / attachment asset in TRAMS, please provide (or upload 1-3 photos in **Meter / Vehicle / Bill**):\n\n"
+    "1. **Implement Category / Master** *(e.g., Plough Unit, Loader Bucket, Rail Wagon, Trailer)*\n"
+    "2. **Implement Display Name** *(e.g., Heavy Plough Unit, Loader Bucket L-20)*\n"
     "3. **Ownership** *(Own, Rental, Lease — defaults to Own)*\n\n"
     "Once shared, I will auto-fill details and show an orange confirmation card to review and save!"
 )
@@ -579,7 +579,23 @@ def _try_asset_entry(
             )
         return _clarification_resp(_IMPLEMENT_PROMPT, lang, started)
 
-    if "create_vehicle" in permitted and (raw_words & {"vehicle", "vevhicel", "vevicel", "tractor", "lorry", "jcb", "harvester", "tipper", "ev", "car", "suv", "van", "pickup", "bus", "auto", "scooter"}):
+    if "create_vehicle" in permitted and (raw_words & {"vehicle", "vevhicel", "vevicel", "tractor", "lorry", "jcb", "harvester", "tipper", "ev", "car", "suv", "van", "pickup", "bus", "auto", "scooter", "train", "express", "locomotive", "loco", "rail", "railcar", "coach", "metro", "crane", "forklift", "generator", "genset"}):
+        custom_asset_id = veh_plate
+        if not custom_asset_id:
+            cleaned_id_src = re.sub(
+                r"\b(?:add|create|new|register|vehicle|vevhicel|vevicel|asset|diesel|desiel|petrol|electric|cng|lpg|gas|own|rental|lease|podu|pannu|save|with|name|number)\b",
+                " ",
+                req.message or "",
+                flags=re.IGNORECASE,
+            )
+            cleaned_id_src = re.sub(r"\s+", " ", cleaned_id_src).strip()
+            custom_m = re.search(
+                r"\b(?:[A-Za-z][A-Za-z0-9]{1,14}[-\s]+\d{1,6}|\d{2,6}[-\s]+[A-Za-z][A-Za-z0-9]{1,14}|[A-Za-z]{2,10}-\d{1,6})\b",
+                cleaned_id_src,
+            )
+            if custom_m:
+                custom_asset_id = re.sub(r"\s+", " ", custom_m.group(0)).strip().upper()
+
         plate_color = "green" if ("green" in raw_words and ("plate" in raw_words or "number" in raw_words or "ev" in raw_words)) else ("black" if "black" in raw_words and "plate" in raw_words else ("yellow" if "yellow" in raw_words and "plate" in raw_words else None))
         kb_filled = enrich_multi_asset_extraction(
             {
@@ -590,23 +606,23 @@ def _try_asset_entry(
             },
             raw_ocr_hint=req.message,
             expected_kind="vehicle",
-            vehicle_hint=veh_plate,
+            vehicle_hint=custom_asset_id,
             image_count=1,
         )
         brand = kb_filled.get("brand_hint")
-        vtype = kb_filled.get("vehicle_type_hint") or ("Lorry" if "lorry" in raw_words else ("Backhoe Loader" if "jcb" in raw_words else ("Harvester" if "harvester" in raw_words else "Tractor")))
-        vcat = kb_filled.get("vehicle_category_hint") or ("Commercial" if vtype in {"Lorry", "Mini Truck", "Pickup", "Bus"} else vtype)
-        fuel = normalize_fuel_combination(kb_filled.get("fuel_type_hint"), context_text=req.message, plate_color=plate_color) or kb_filled.get("fuel_type_hint") or "Diesel"
-        if veh_plate and brand:
+        vtype = kb_filled.get("vehicle_type_hint") or ("Train" if raw_words & {"train", "express", "locomotive", "loco", "rail", "railcar", "coach", "metro"} else ("Crane" if "crane" in raw_words else ("Forklift" if "forklift" in raw_words else ("Generator" if raw_words & {"generator", "genset"} else ("Lorry" if "lorry" in raw_words else ("Backhoe Loader" if "jcb" in raw_words else ("Harvester" if "harvester" in raw_words else "Tractor")))))))
+        vcat = kb_filled.get("vehicle_category_hint") or ("Rail / Train" if vtype in {"Train", "Locomotive", "Rail Coach"} else ("Industrial" if vtype in {"Crane", "Forklift", "Generator"} else ("Commercial" if vtype in {"Lorry", "Mini Truck", "Pickup", "Bus"} else vtype)))
+        fuel = normalize_fuel_combination(kb_filled.get("fuel_type_hint"), context_text=req.message, plate_color=plate_color) or kb_filled.get("fuel_type_hint") or ("Electric" if vtype == "Train" and "diesel" not in raw_words else "Diesel")
+        if custom_asset_id and brand:
             model = kb_filled.get("model_hint") or ""
             if not model:
                 model = re.sub(r"\b(?:add|create|new|register|vehicle|vevhicel|tractor|lorry|ev|electric|diesel|desiel|petrol|cng|lpg|gas|own|rental|podu|pannu|save|plate|green|yellow|white|black)\b", " ", req.message or "", flags=re.IGNORECASE)
-                model = model.replace(veh_plate, " ").strip()
+                model = model.replace(custom_asset_id, " ").strip()
                 model = re.sub(rf"\b{re.escape(brand)}\b", " ", model, flags=re.IGNORECASE)
                 model = re.sub(r"\s+", " ", model).strip(" +,-")
             desc_bits = [p for p in [kb_filled.get("typical_power_or_capacity"), f"RTO: {kb_filled.get('rto_office')}, {kb_filled.get('rto_state')}" if kb_filled.get("rto_state") else None] if p]
             payload_args: dict[str, object] = {
-                "vehicleNumber": veh_plate,
+                "vehicleNumber": custom_asset_id,
                 "categoryName": vcat,
                 "typeName": vtype,
                 "brandName": brand,

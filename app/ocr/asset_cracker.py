@@ -36,6 +36,11 @@ _VEHICLE_BRAND_RULES: tuple[tuple[tuple[str, ...], str, str, str, bool, str], ..
     (("tvs", "iqube", "king"), "TVS", "Two-Wheeler", "Scooter", False, "Electric"),
     (("bajaj", "chetak", "maxima", "bajaj re"), "Bajaj", "Three-Wheeler", "Auto", False, "Petrol + CNG"),
     (("piaggio", "ape"), "Piaggio", "Three-Wheeler", "Auto", False, "CNG"),
+    (("vande bharat", "shatabdi", "rajdhani", "duronto", "indian railways", "wap7", "wap5", "wdg4", "wgm", "locomotive", "rail coach", "railcar", "metro rail", "train", "express"), "Rail Transport", "Rail / Train", "Train", True, "Electric"),
+    (("demu", "memu", "wdm", "diesel loco"), "Rail Transport", "Rail / Train", "Train", True, "Diesel"),
+    (("liebherr", "grove", "terex", "crane"), "Crane Works", "Industrial", "Crane", False, "Diesel"),
+    (("forklift", "still", "linde"), "Industrial Lift", "Industrial", "Forklift", False, "Electric"),
+    (("kirloskar", "cummins", "genset", "generator"), "Power Systems", "Industrial", "Generator", False, "Diesel"),
 )
 
 # Model-level spec Knowledge Base: works at 0 tokens whenever model or brand+model is entered

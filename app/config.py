@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     max_upload_bytes: int = Field(default=8 * 1024 * 1024, alias="MAX_UPLOAD_BYTES")
     allow_mock_llm_for_tests: bool = Field(default=False, alias="ALLOW_MOCK_LLM_FOR_TESTS")
     studio_model_auto_download: bool = Field(default=True, alias="STUDIO_MODEL_AUTO_DOWNLOAD")
+    enable_internet_catalog_images: bool = Field(default=True, alias="ENABLE_INTERNET_CATALOG_IMAGES")
+    enable_open_data_apis: bool = Field(default=True, alias="ENABLE_OPEN_DATA_APIS")
+    default_fuel_price_inr: float = Field(default=94.0, alias="DEFAULT_FUEL_PRICE_INR")
 
     def resolved_docs_path(self) -> Path:
         raw = Path(self.approved_docs_dir)

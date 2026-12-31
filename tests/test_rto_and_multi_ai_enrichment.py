@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -250,3 +251,45 @@ def test_inbuilt_solver_and_parsers_support_plate_lookup_and_joined_fuel_entry()
     assert res_q.status == "tool_calls"
     assert res_q.tool_calls[0].tool_name == "enrich_asset_specs"
     assert res_q.tool_calls[0].arguments["vehicleNumber"] == "TN36AT4609"
+
+
+def test_custom_non_rc_train_and_equipment_onboarding():
+    async def _run():
+        settings = Settings(_env_file=None)
+        registry = ProviderRegistry(settings)
+        return await enrich_asset_specs(
+            AiAssetEnrichRequest(
+                asset_kind="vehicle",
+                query="Express 12674 Electric Train",
+                vehicle_number="Express 12674",
+                use_multi_ai=False,
+            ),
+            registry,
+            settings,
+        )
+
+    res = asyncio.run(_run())
+    assert res.vehicle_number == "EXPRESS 12674"
+    assert res.vehicle_category_name == "Rail / Train"
+    assert res.vehicle_type_name == "Train"
+    assert res.fuel_type_name == "Electric"
+    assert not any("Registration Plate" in m for m in res.missing_fields)
+
+    msg_train = "Add train Express 12674 Electric"
+    req_train = AiChatTurnRequest(message=msg_train, language="en", reference_date="2026-12-31")
+    res_train = try_resolve_inbuilt_writes(
+        req_train,
+        normalize_user_query(msg_train, "en", "2026-12-31"),
+        set(msg_train.lower().split()),
+        None,
+        [12674],
+        {},
+        {"create_vehicle"},
+        0.0,
+    )
+    assert res_train is not None
+    assert res_train.status == "tool_calls"
+    args_train = res_train.tool_calls[0].arguments
+    assert args_train["vehicleNumber"] == "EXPRESS 12674"
+    assert args_train["typeName"] == "Train"
+    assert args_train["fuelName"] == "Electric"

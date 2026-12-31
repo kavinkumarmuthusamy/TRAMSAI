@@ -20,12 +20,26 @@ from app.schemas import (
     AiChatTurnResponse,
     AiMeterExtractRequest,
     AiMeterExtractionResponse,
+    AiOpenDataLookupRequest,
+    AiOpenDataLookupResponse,
+    AiOpenDataSourceItem,
     AiProviderStatusItem,
     AiRagSearchResponse,
     AiWarmupResponse,
 )
 from app.security import verify_internal_service_token
 from app.services.asset_enricher import enrich_asset_specs
+from app.services.open_data_apis import (
+    convert_currency_open_api,
+    decode_vin_open_api,
+    fetch_wiki_knowledge_summary,
+    get_public_holidays_open_api,
+    get_route_distance_and_fuel_estimate,
+    get_weather_and_field_advisory,
+    list_make_models_open_api,
+    list_open_data_sources,
+    lookup_india_pincode,
+)
 
 
 def create_app(
@@ -154,6 +168,65 @@ def create_app(
     @app.post("/api/v1/assets/enrich", response_model=AiAssetEnrichResponse, dependencies=[Depends(_require_internal_auth)])
     async def assets_enrich(req: AiAssetEnrichRequest) -> AiAssetEnrichResponse:
         return await enrich_asset_specs(req, registry, settings)
+
+    @app.get("/api/v1/open-data/catalog", response_model=list[AiOpenDataSourceItem], dependencies=[Depends(_require_internal_auth)])
+    async def open_data_catalog() -> list[AiOpenDataSourceItem]:
+        return [AiOpenDataSourceItem(**item) for item in list_open_data_sources()]
+
+    @app.post("/api/v1/open-data/lookup", response_model=AiOpenDataLookupResponse, dependencies=[Depends(_require_internal_auth)])
+    async def open_data_lookup(req: AiOpenDataLookupRequest) -> AiOpenDataLookupResponse:
+        if not settings.enable_open_data_apis:
+            return AiOpenDataLookupResponse(
+                found=False,
+                source_id="disabled",
+                source_name="Open Data Disabled",
+                title="Open-source data APIs are disabled",
+                message="Enable ENABLE_OPEN_DATA_APIS=true to query live open data.",
+            )
+
+        data: dict[str, object] | None = None
+        if req.kind == "weather":
+            data = await get_weather_and_field_advisory(req.query)
+        elif req.kind == "route":
+            data = await get_route_distance_and_fuel_estimate(
+                req.origin or "",
+                req.destination or "",
+                mileage_kmpl=req.mileage_kmpl,
+                fuel_price_inr=req.fuel_price_inr or settings.default_fuel_price_inr,
+            )
+        elif req.kind == "pincode":
+            data = await lookup_india_pincode(req.query)
+        elif req.kind == "vin":
+            data = await decode_vin_open_api(req.query)
+        elif req.kind == "models":
+            data = await list_make_models_open_api(req.query)
+        elif req.kind == "wiki":
+            data = await fetch_wiki_knowledge_summary(req.query)
+        elif req.kind == "currency":
+            data = await convert_currency_open_api(
+                req.amount or 1.0,
+                req.from_currency or "USD",
+                req.to_currency or "INR",
+            )
+        elif req.kind == "holidays":
+            data = await get_public_holidays_open_api(year=req.year, country_code=req.country_code)
+
+        if not data:
+            return AiOpenDataLookupResponse(
+                found=False,
+                source_id=req.kind,
+                source_name="Open Data",
+                title=f"No result found for {req.kind}",
+                message="Try a more specific city, route, 6-digit PIN code, 17-char VIN, or topic.",
+            )
+
+        return AiOpenDataLookupResponse(
+            found=True,
+            source_id=str(data.get("source_id") or req.kind),
+            source_name=str(data.get("source_name") or req.kind),
+            title=str(data.get("location") or data.get("title") or data.get("vin") or data.get("make") or data.get("query") or req.kind),
+            data=data,
+        )
 
     return app
 

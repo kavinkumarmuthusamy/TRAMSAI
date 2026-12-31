@@ -36,8 +36,8 @@ _SKIP_PHRASES = {
 
 _RATE_CARD_PROMPT = (
     "To add a new rate card in TRAMS, share any ONE required target + 1 or more rate lines:\n\n"
-    "1. **Applies To (any 1 required)**: **Vehicle Type** (Tractor, Lorry), **Vehicle** (TN36AB8461), **Implement Category** (kalappai, Rotator), or **Implement Asset** (5 kalappai, 5KA001)\n"
-    "2. **Paired Implement / Vehicle** *(optional — e.g., Tractor + kalappai; skip if single target)*\n"
+    "1. **Applies To (any 1 required)**: **Vehicle Type** (Tractor, Lorry, Train), **Vehicle / Asset** (AB12CD3456 or Express 12674), **Implement Category** (Plough Unit, Loader Bucket), or **Implement Asset** (EQP-101)\n"
+    "2. **Paired Implement / Vehicle** *(optional — e.g., Tractor + Plough Unit; skip if single target)*\n"
     "3. **Client / Customer Name** *(optional — leave out for General / All Customers)*\n"
     "4. **Rate Lines (1, 2 or more units)**: e.g. `Hours 1000` or `Hours 1000, Acre 1500, Waiting 200`\n\n"
     "Once you share these details, I will show an orange confirmation card to review and save!"

@@ -1,7 +1,7 @@
 # TRAMS AI — System Design, Flowcharts & Architecture Guide (`AIDOCUMENT`)
 
-**Document Version:** `3.0` *(Synced with Implemented Codebase)*  
-**Last Updated:** `2026-12-28`  
+**Document Version:** `3.1` *(Synced with Implemented Codebase)*  
+**Last Updated:** `2026-12-31`  
 **Stack Covered:** `TRAMSUI` (`React + TypeScript + Vite`) ↔ `TRAMSAPI` (`.NET 10 Clean Architecture` + `PostgreSQL` + `Cloudinary`) ↔ `TRAMSAI` (`Python FastAPI`)  
 
 > [!IMPORTANT]
@@ -21,6 +21,7 @@
 9. [API Endpoint Reference & Planned Extensions](#9-api-endpoint-reference--planned-extensions)
 10. [Complete Screen Inventory, Validations & Use Cases](#10-complete-screen-inventory-validations--use-cases)
 11. [TRAMSUI Responsive Multi-Screen & Quick AI Architecture](#11-tramsui-responsive-multi-screen--quick-ai-architecture)
+12. [Free Open-Source Data APIs & Smart Brand Photo Onboarding](#12-free-open-source-data-apis--smart-brand-photo-onboarding)
 
 ---
 
@@ -587,6 +588,58 @@ Every TRAMS screen in `TRAMSUI` enforces client-side validation (`CrudPanel`, `@
 
 - **`AiQuickDrawer`** (`src/features/ai/AiQuickDrawer.tsx`): Available across every management screen inside `DashboardLayout` and every screen in `DriverLayout` (auto-hides on `/ai-assistant` and `/driver/ai`), automatically prioritizing quick prompts based on `screenContext` (`expenses`, `maintenance`, `vehicles`, `implements`, `jobs`, `financials`, `reports`, `drivers`) with 1-tap `Maximize2` full-screen launch.
 - **Viewport Adaptation**: Uses `100dvh`, mobile slide-over conversation drawer (`mobileHistoryOpen`), touch-visible delete controls, horizontally scrollable Before/After and audit tables, stacked mobile action buttons, and iOS zoom-safe `text-base sm:text-sm` composer input.
+
+---
+
+## 12. Free Open-Source Data APIs & Smart Brand Photo Onboarding (`v3.1`)
+
+To deliver real-world fleet, agriculture, routing, onboarding, and finance insights at **₹0 API cost and 0 external LLM tokens**, `TRAMSAI` includes a cached open-source data hub (`app/services/open_data_apis.py`), a zero-token multilingual intent router (`app/orchestrator/inbuilt_open_data.py`), and an internet brand/model photo finder (`app/services/internet_image_search.py`).
+
+### 12.1 Open-Source Data Routing Architecture
+
+```mermaid
+flowchart LR
+    classDef ui fill:#ecfdf5,stroke:#059669,color:#064e3b,stroke-width:2px
+    classDef dotnet fill:#eff6ff,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
+    classDef py fill:#f5f3ff,stroke:#7c3aed,color:#4c1d95,stroke-width:2px
+    classDef ext fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:2px
+
+    U["User Prompt / Onboarding Modal\n(EN / Tanglish / TA / HI)"]:::ui --> API["TRAMSAPI (.NET 10)\n/api/ai/chat · /api/ai/open-data/* · /api/ai/assets/enrich"]:::dotnet
+    API --> ROUTER["inbuilt_open_data.py\nZero-Token Intent Router + 15–60 min TTL Cache"]:::py
+    ROUTER --> WX["Open-Meteo\nWeather + Field Suitability"]:::ext
+    ROUTER --> RT["Nominatim + OSRM\nRoute km + Fuel Cost Est."]:::ext
+    ROUTER --> PIN["India Post PIN API\nDistrict / State / Taluk"]:::ext
+    ROUTER --> VIN["NHTSA vPIC\n17-Char VIN + Model Catalog"]:::ext
+    ROUTER --> WK["Wikipedia REST v1\nMachinery & Brand Summaries"]:::ext
+    ROUTER --> FX["Frankfurter (ECB)\nSpares FX Conversion"]:::ext
+    ROUTER --> HOL["Nager.Date (+ IN Fallback)\nPublic Holidays Calendar"]:::ext
+    ROUTER --> IMG["Wikimedia + Wikipedia + Bing\nClean Brand/Model Photos"]:::ext
+```
+
+### 12.2 Integrated Zero-API-Key Data Sources
+
+| Source ID | Public API | Auth | Benefit for TRAMS Users | Sample Prompt |
+|---|---|---|---|---|
+| `open-meteo` | Open-Meteo Geocoding + Forecast | None (Open Source) | Live weather, rain probability, wind & tractor/ploughing/outdoor job suitability advisory | `"Coimbatore weather today"` / `"Erode mazhai varuma?"` |
+| `osrm-nominatim` | OpenStreetMap Nominatim + OSRM | None (Open Source) | Exact road distance (km), driving time & one-way / round-trip diesel cost estimation | `"Distance from Erode to Coimbatore lorry mileage 4.5"` |
+| `india-post` | India Post PIN Code Directory | None (Public Govt) | District, state, division & post-office verification for customer/driver/site onboarding | `"Pincode 600001 details"` |
+| `nhtsa-vpic` | NHTSA vPIC Vehicle Database | None (Open Govt) | 17-character VIN/chassis decoding + official make/model lists (auto-runs in `enrich_asset_specs`) | `"Decode VIN 1HGBH41JXMN109186"` / `"John Deere models"` |
+| `wikipedia-rest` | Wikipedia Open REST v1 | None (Open Source) | Verified summaries for brands, implements, EVs, AdBlue & rail tech (auto-fills missing descriptions) | `"What is a rotavator?"` |
+| `frankfurter-ecb` | Frankfurter ECB Exchange Rates | None (Open Source) | Live USD/EUR/GBP/JPY/AED to INR conversion for imported spare parts & machinery | `"250 USD to INR"` |
+| `nager-date` | Nager.Date (+ India National Calendar) | None (Open Source) | Upcoming public holidays for crew rosters, job scheduling & double-bata planning | `"Public holidays 2026 India"` |
+| `wikimedia-catalog` | Wikimedia Commons + Wikipedia + Bing Async | None | High-res public HTTPS brand/model photos (skips SVGs, logos, watermarks & private IPs) replacing cutout removal | `"Swaraj 855 FE Tractor"` *(in AI Onboarding modal)* |
+
+### 12.3 Endpoints, Security & Environment Flags
+- **`TRAMSAI` Internal Endpoints**: `GET /api/v1/open-data/catalog` and `POST /api/v1/open-data/lookup` (protected by `X-Internal-Service-Token`).
+- **`TRAMSAPI` Authenticated Endpoints**: `GET /api/ai/open-data/catalog` and `POST /api/ai/open-data/lookup` (JWT-authenticated + `AiLimiter` rate limit).
+- **SSRF & Clean Error Guarantees**:
+  - `TRAMSAPI` (`AiSecurityHelper.TryNormalizeSafePublicImageUrl` + `IsPublicRemoteHostAsync`) blocks HTTP, localhost, `.local`, `.internal`, and private/link-local/loopback IP ranges before downloading any selected internet brand photo for Cloudinary storage.
+  - `ProviderRegistry` suppresses secondary-provider quota/billing JSON error notices (`fallback_notice = None`) whenever at least one configured cloud provider succeeds.
+- **Configuration Flags (`TRAMSAI/.env`)**:
+  - `ENABLE_OPEN_DATA_APIS=true`
+  - `ENABLE_INTERNET_CATALOG_IMAGES=true`
+  - `DEFAULT_FUEL_PRICE_INR=94.0`
+
 
 
 

@@ -170,6 +170,16 @@ _TANGLISH_LEXICON: dict[str, str] = {
     "seri": "confirm",
     "aama": "confirm",
     "ama": "confirm",
+    "mazhai": "rain weather",
+    "malai": "rain weather",
+    "vaanilai": "weather forecast",
+    "vanilai": "weather forecast",
+    "dhooram": "distance",
+    "mailege": "mileage",
+    "milege": "mileage",
+    "vidumurai": "holiday",
+    "chassis": "vin chassis",
+    "pin": "pincode",
 }
 
 _TAMIL_HINTS: dict[str, str] = {
@@ -211,6 +221,12 @@ _TAMIL_HINTS: dict[str, str] = {
     "பட்டியல்": "list",
     "ஓட்டுநர்": "driver",
     "பாக்கி": "unpaid balance",
+    "வானிலை": "weather forecast",
+    "மழை": "rain weather",
+    "தூரம்": "distance route",
+    "பின்கோடு": "pincode",
+    "மைலேஜ்": "mileage",
+    "விடுமுறை": "holiday",
 }
 
 _HINDI_HINTS: dict[str, str] = {
@@ -239,6 +255,11 @@ _HINDI_HINTS: dict[str, str] = {
     "दिखाओ": "show",
     "सूची": "list",
     "ड्राइवर": "driver",
+    "मौसम": "weather forecast",
+    "बारिश": "rain weather",
+    "दूरी": "distance route",
+    "पिनकोड": "pincode",
+    "छुट्टी": "holiday",
 }
 
 _INDIAN_CURRENCY_COMMA_RE = re.compile(r"(\d),(\d)")

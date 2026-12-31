@@ -16,6 +16,7 @@ from app.providers.registry import ProviderRegistry
 from app.schemas import AiAssetEnrichRequest, AiMeterExtractRequest, AiMeterExtractionResponse, AiUsageMetrics
 from app.security import sanitize_and_detect_injection
 from app.services.asset_enricher import enrich_asset_specs
+from app.services.internet_image_search import search_catalog_images
 
 _ALLOWED_MIMES: frozenset[str] = frozenset({"image/jpeg", "image/jpg", "image/png", "image/webp"})
 
@@ -188,10 +189,6 @@ async def extract_meter_or_document(
             req.vehicle_hint,
             image_count=len(decoded_images),
         )
-        if raw_local_text and not is_sufficient_local_ocr(local_parsed, req.expected_kind) and not fallback_notice:
-            fallback_notice = (
-                f"TRAMS local OCR needed deeper visual analysis; analyzed via {usage.provider_key} ({usage.model_name})."
-            )
 
     meter_type = str(parsed.get("meter_type") or "unknown").lower()
     if meter_type not in {"hour_meter", "odometer", "fuel_gauge", "expense_bill", "driver_license", "vehicle", "implement", "unknown"}:
@@ -327,9 +324,6 @@ async def extract_meter_or_document(
     if confidence < 0.7:
         warnings.append("Low extraction confidence — manual review required before saving.")
 
-    if fallback_notice:
-        warnings.append(fallback_notice)
-
     try:
         primary_idx = int(parsed.get("primary_image_index") or 0)
     except (TypeError, ValueError):
@@ -364,6 +358,23 @@ async def extract_meter_or_document(
             studio_mime = "image/png"
         except Exception as exc:
             warnings.append(f"Studio cutout fallback skipped ({str(exc)[:80]}).")
+
+    catalog_candidates: list[str] = []
+    if settings.enable_internet_catalog_images and (
+        meter_type in {"vehicle", "implement"}
+        or detected_kind in {"vehicle", "implement"}
+        or req.expected_kind.lower() in {"vehicle", "implement"}
+    ):
+        catalog_candidates = await search_catalog_images(
+            asset_kind="implement" if (detected_kind == "implement" or meter_type == "implement") else "vehicle",
+            brand_name=brd_check.sanitized_text or None,
+            model_name=mod_check.sanitized_text or None,
+            vehicle_type_name=vtyp_check.sanitized_text or None,
+            vehicle_category_name=vcat_check.sanitized_text or None,
+            implement_category=icat_check.sanitized_text or None,
+            implement_name=inam_check.sanitized_text or None,
+            limit=4,
+        )
 
     bill_no_clean = sanitize_and_detect_injection(str(parsed.get("bill_number") or ""), max_chars=60).sanitized_text or None
     pay_mode_clean = sanitize_and_detect_injection(str(parsed.get("payment_mode") or ""), max_chars=40).sanitized_text or None
@@ -406,6 +417,8 @@ async def extract_meter_or_document(
         subject_bbox=clean_bbox,
         studio_image_base64=studio_b64,
         studio_mime_type=studio_mime,
+        catalog_image_url=catalog_candidates[0] if catalog_candidates else None,
+        catalog_image_candidates=catalog_candidates,
         bill_amount=bill_amount,
         subtotal_amount=subtotal_amount,
         tax_amount=tax_amount,

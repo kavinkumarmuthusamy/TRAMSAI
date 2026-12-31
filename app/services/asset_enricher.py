@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections import Counter
+import asyncio
+import re
 import time
 from typing import Any
 
@@ -11,37 +13,44 @@ from app.ocr.rto_decoder import decode_indian_plate, normalize_fuel_combination
 from app.providers.registry import ProviderRegistry
 from app.schemas import AiAssetEnrichRequest, AiAssetEnrichResponse, AiUsageMetrics
 from app.security import sanitize_and_detect_injection
+from app.services.internet_image_search import search_catalog_images
+from app.services.open_data_apis import (
+    decode_vin_open_api,
+    extract_vin_candidate,
+    fetch_wiki_knowledge_summary,
+)
 
-_ENRICH_SYSTEM_PROMPT = """You are an Indian automotive, tractor, commercial fleet, EV, bi-fuel CNG/LPG, and farm implement technical specialist for TRAMS.
-Given partial user clues (registration plate number, plate color, brand, model, or implement name), infer accurate real-world specifications.
+_ENRICH_SYSTEM_PROMPT = """You are a fleet, automotive, rail/train, tractor, commercial transport, EV, bi-fuel CNG/LPG, and industrial machinery technical specialist for TRAMS.
+Given partial user clues (registration plate OR custom fleet/train/machine name or number, plate color, brand, model, or attachment name), infer accurate real-world specifications.
 Return ONLY valid JSON (no markdown fences) with these exact keys:
 {
   "asset_kind": "vehicle" | "implement",
   "brand_name": string | null,
   "model_name": string | null,
-  "vehicle_category_name": "Tractor" | "Commercial" | "Passenger" | "Earthmover" | "Two-Wheeler" | "Three-Wheeler" | null,
-  "vehicle_type_name": "Tractor" | "Lorry" | "Mini Truck" | "Pickup" | "Car" | "SUV" | "Van" | "Bus" | "Auto" | "Scooter" | "Backhoe Loader" | "Excavator" | "Harvester" | null,
+  "vehicle_category_name": string (e.g. "Tractor", "Commercial", "Passenger", "Earthmover", "Rail / Train", "Industrial", "Two-Wheeler", "Three-Wheeler") | null,
+  "vehicle_type_name": string (e.g. "Tractor", "Lorry", "Mini Truck", "Pickup", "Car", "SUV", "Van", "Bus", "Train", "Locomotive", "Rail Coach", "Auto", "Scooter", "Backhoe Loader", "Excavator", "Harvester") | null,
   "fuel_type_name": "Electric" | "Diesel" | "Petrol" | "CNG" | "LPG" | "Petrol + CNG" | "Petrol + LPG" | "Petrol + Electric" | "Diesel + Electric" | null,
   "supports_implements": true | false | null,
   "recommended_top_speed": number (km/h) | null,
   "manufacturing_year_hint": integer | null,
   "ownership_type_hint": "Own" | "Rental" | "Lease" | null,
-  "typical_power_or_capacity": short string e.g. "55 HP Turbo Diesel" or "40.5 kWh EV Battery" or "1250 kg CNG Payload" | null,
+  "typical_power_or_capacity": short string e.g. "55 HP Turbo Diesel" or "40.5 kWh EV Battery" or "4500 HP Electric Locomotive" | null,
   "service_interval_hint": short string e.g. "250 Hours" or "10,000 km" | null,
-  "implement_category": string e.g. "Rotavator" | "Kalappai" | "Spring Cultivator" | "Trailer" | null,
+  "implement_category": string e.g. "Plough Unit" | "Loader Bucket" | "Rail Wagon" | "Trailer" | null,
   "implement_name": string | null,
-  "compatible_vehicle_type": string e.g. "Tractor" | null,
+  "compatible_vehicle_type": string e.g. "Tractor" | "Train" | "Lorry" | null,
   "rto_state": string | null,
   "rto_office": string | null,
   "description": concise 1-sentence technical summary | null,
   "confidence": number between 0.0 and 1.0
 }
 
-STRICT INDIAN RULES:
+STRICT RULES:
+- Accept BOTH road registration plates AND custom names/numbers (such as train names/numbers like Express 12674, rail coaches, forklifts, cranes, or custom fleet IDs).
 - Green number plate ALWAYS indicates "Electric" (EV) unless explicitly dual-fuel Diesel+Electric hybrid.
 - Black plate with yellow text indicates "Rental" ownership.
 - Supported joined fuels: "Petrol + CNG", "Petrol + LPG", "Petrol + Electric", "Diesel + Electric".
-- Never invent a fake registration plate; keep registration clues strictly accurate."""
+- Never invent a fake registration plate; keep user-supplied numbers/names accurate."""
 
 
 def _clean_text(val: object, max_len: int = 160) -> str | None:
@@ -84,7 +93,8 @@ async def enrich_asset_specs(
     started = time.perf_counter()
 
     query_clean = _clean_text(req.query, 280)
-    raw_plate = _clean_text(req.vehicle_number, 40) or (_norm_plate(query_clean) if query_clean else None)
+    raw_vehicle_id = _clean_text(req.vehicle_number, 50)
+    raw_plate = raw_vehicle_id or (_norm_plate(query_clean) if query_clean else None)
     plate_color_clean = _clean_text(req.plate_color, 30)
     brand_clean = _clean_text(req.brand_name, 80)
     model_clean = _clean_text(req.model_name, 120)
@@ -130,6 +140,20 @@ async def enrich_asset_specs(
         or local_enriched.get("implement_category_hint")
     ):
         contributing.append("trams-kb")
+
+    # 1B. Stage 1B: Free NHTSA vPIC VIN / Chassis Decode if a 17-char VIN is provided
+    vin_decoded_specs: dict[str, str] | None = None
+    vin_candidate = extract_vin_candidate(joined_text) if getattr(settings, "enable_open_data_apis", True) else None
+    if vin_candidate:
+        vin_res = await decode_vin_open_api(vin_candidate)
+        if vin_res and vin_res.get("specs"):
+            vin_decoded_specs = vin_res["specs"]
+            brand_clean = brand_clean or vin_decoded_specs.get("make")
+            model_clean = model_clean or vin_decoded_specs.get("model")
+            vtype_clean = vtype_clean or vin_decoded_specs.get("vehicle_type") or vin_decoded_specs.get("body_class")
+            fuel_clean = fuel_clean or vin_decoded_specs.get("fuel_type_primary")
+            if "nhtsa-vpic" not in contributing:
+                contributing.append("nhtsa-vpic")
 
     # 2. Stage 2: Parallel 3rd-Party AI Consensus (Gemini, OpenAI, Claude, DeepSeek, Ollama — only enabled keys!)
     ai_dicts: list[dict[str, Any]] = []
@@ -227,18 +251,25 @@ async def enrich_asset_specs(
     if len(contributing) > 1:
         consensus_notes.append(f"Cross-checked via {' + '.join(contributing)}")
 
+    has_custom_asset_id = bool(raw_vehicle_id and len(re.sub(r"[^A-Za-z0-9]", "", raw_vehicle_id)) >= 2)
+    resolved_vehicle_number = (
+        plate_info["clean_plate"]
+        if plate_info["is_complete_plate"]
+        else (re.sub(r"\s+", " ", raw_vehicle_id).strip().upper() if has_custom_asset_id and raw_vehicle_id else (plate_info["clean_plate"] or raw_plate))
+    )
+
     missing: list[str] = []
     suggested_prompts: list[str] = []
     if asset_kind == "vehicle":
-        if not (plate_info["clean_plate"] and plate_info["is_complete_plate"]):
-            missing.append("Vehicle Number (Registration Plate)")
-            suggested_prompts.append("Enter complete Registration Plate (e.g., TN36AT4609)")
+        if not ((plate_info["clean_plate"] and plate_info["is_complete_plate"]) or has_custom_asset_id):
+            missing.append("Vehicle / Asset Number or Name")
+            suggested_prompts.append("Enter RC plate or custom train/fleet ID (e.g., AB12CD3456 or Express 12674)")
         if not final_brand:
             missing.append("Brand")
-            suggested_prompts.append("Enter Brand name (e.g., Mahindra, Swaraj, Tata)")
+            suggested_prompts.append("Enter Brand or Operator name (e.g., Fleet Motors, Rail Corp)")
         if not final_model:
             missing.append("Model Name")
-            suggested_prompts.append("Add Model Name for horsepower, payload & service interval auto-fill")
+            suggested_prompts.append("Add Model / Unit Name for power, payload & service interval auto-fill")
         if not final_type:
             missing.append("Vehicle Type")
         if not final_fuel:
@@ -254,11 +285,62 @@ async def enrich_asset_specs(
         agg_usage.latency_ms = elapsed
 
     confs = [float(d.get("confidence") or 0.0) for d in ai_dicts if isinstance(d.get("confidence"), (int, float))]
-    base_conf = max(confs) if confs else (0.88 if final_brand and final_type else (0.75 if final_rto_state or final_brand else 0.4))
+    base_conf = max(confs) if confs else (0.88 if final_brand and final_type else (0.75 if final_rto_state or final_brand or has_custom_asset_id else 0.4))
+
+    catalog_candidates: list[str] = []
+    knowledge_summary: str | None = None
+    wiki_topic = (
+        " ".join(p for p in [final_brand, final_model] if p).strip()
+        if asset_kind == "vehicle"
+        else (final_impl_name or final_impl_cat or "").strip()
+    )
+
+    async def _empty_list() -> list[str]:
+        return []
+
+    async def _empty_none() -> None:
+        return None
+
+    img_task = (
+        search_catalog_images(
+            asset_kind=asset_kind,
+            brand_name=final_brand,
+            model_name=final_model,
+            vehicle_type_name=final_type,
+            vehicle_category_name=final_cat,
+            implement_category=final_impl_cat,
+            implement_name=final_impl_name,
+            limit=4,
+        )
+        if settings.enable_internet_catalog_images
+        else _empty_list()
+    )
+    wiki_task = (
+        fetch_wiki_knowledge_summary(wiki_topic)
+        if getattr(settings, "enable_open_data_apis", True) and len(wiki_topic) >= 3
+        else _empty_none()
+    )
+    catalog_candidates, wiki_data = await asyncio.gather(img_task, wiki_task)
+    if isinstance(wiki_data, dict) and wiki_data.get("summary"):
+        knowledge_summary = str(wiki_data["summary"])[:320]
+        if "wikipedia" not in contributing:
+            contributing.append("wikipedia")
+        if not final_desc:
+            final_desc = knowledge_summary
+
+    if vin_decoded_specs:
+        vin_hp = vin_decoded_specs.get("engine_hp")
+        vin_disp = vin_decoded_specs.get("displacement_l")
+        if not final_power and (vin_hp or vin_disp):
+            final_power = " / ".join(p for p in [f"{vin_hp} HP" if vin_hp else None, f"{vin_disp}L" if vin_disp else None] if p)
+        if not final_mfg_year and vin_decoded_specs.get("model_year", "").isdigit():
+            yr = int(vin_decoded_specs["model_year"])
+            if 1970 <= yr <= 2035:
+                final_mfg_year = yr
 
     return AiAssetEnrichResponse(
         asset_kind=asset_kind,  # type: ignore[arg-type]
-        vehicle_number=plate_info["clean_plate"] or raw_plate,
+        vehicle_number=resolved_vehicle_number,
         rto_state=final_rto_state,
         rto_office=final_rto_office,
         plate_color=plate_info["plate_color"] or (plate_color_clean.title() if plate_color_clean else None),
@@ -284,6 +366,10 @@ async def enrich_asset_specs(
         consensus_notes=consensus_notes,
         missing_fields=missing,
         suggested_prompts=suggested_prompts,
+        catalog_image_url=catalog_candidates[0] if catalog_candidates else None,
+        catalog_image_candidates=catalog_candidates,
+        vin_decoded=vin_decoded_specs,
+        knowledge_summary=knowledge_summary,
         fallback_notice=fallback_notice,
         usage=agg_usage,
     )

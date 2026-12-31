@@ -121,7 +121,7 @@ class AiMeterExtractRequest(BaseModel):
     image_base64: str = Field(default="")
     images: list[AiInputImage] = Field(default_factory=list, max_length=3)
     raw_ocr_text: str | None = Field(default=None, max_length=6000)
-    generate_studio_image: bool = True
+    generate_studio_image: bool = False
     allow_failover: bool | None = None
 
     def resolved_images(self) -> list[AiInputImage]:
@@ -175,6 +175,8 @@ class AiMeterExtractionResponse(BaseModel):
     subject_bbox: list[int] | None = None
     studio_image_base64: str | None = None
     studio_mime_type: str | None = None
+    catalog_image_url: str | None = None
+    catalog_image_candidates: list[str] = Field(default_factory=list)
     bill_amount: float | None = None
     subtotal_amount: float | None = None
     tax_amount: float | None = None
@@ -257,8 +259,44 @@ class AiAssetEnrichResponse(BaseModel):
     consensus_notes: list[str] = Field(default_factory=list)
     missing_fields: list[str] = Field(default_factory=list)
     suggested_prompts: list[str] = Field(default_factory=list)
+    catalog_image_url: str | None = None
+    catalog_image_candidates: list[str] = Field(default_factory=list)
+    vin_decoded: dict[str, str] | None = None
+    knowledge_summary: str | None = None
     fallback_notice: str | None = None
     usage: AiUsageMetrics
+
+
+class AiOpenDataSourceItem(BaseModel):
+    source_id: str
+    name: str
+    category: str
+    auth: str
+    benefit: str
+    example_prompt: str
+
+
+class AiOpenDataLookupRequest(BaseModel):
+    kind: Literal["weather", "route", "pincode", "vin", "models", "wiki", "currency", "holidays"]
+    query: str = Field(default="", max_length=200)
+    origin: str | None = Field(default=None, max_length=120)
+    destination: str | None = Field(default=None, max_length=120)
+    mileage_kmpl: float | None = Field(default=None, gt=0, le=200)
+    fuel_price_inr: float | None = Field(default=None, gt=0, le=500)
+    amount: float | None = Field(default=None, gt=0, le=100000000)
+    from_currency: str | None = Field(default=None, max_length=6)
+    to_currency: str | None = Field(default=None, max_length=6)
+    year: int | None = Field(default=None, ge=2000, le=2100)
+    country_code: str = Field(default="IN", max_length=4)
+
+
+class AiOpenDataLookupResponse(BaseModel):
+    found: bool
+    source_id: str
+    source_name: str
+    title: str
+    data: dict[str, Any] = Field(default_factory=dict)
+    message: str | None = None
 
 
 

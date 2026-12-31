@@ -242,3 +242,25 @@ Whenever a user asks a **question**, types `"give that details"`, `"check"`, `"m
 - **Output & Save**:
   - The review modal lets users toggle **Studio Cutout** vs **Original Photo #1/#2/#3**, switch **Plate Color** or **Single/Joined Fuel Chips**, inspect **3rd-Party AI & RTO Badges**, trigger **AI Collect Missing Specs**, and review/confirm the **Orange Confirmation Card** (`create_vehicle` or `create_implement`). After confirmation, `TRAMSAPI` creates approved missing masters safely (never conflating `"Petrol + CNG"` with `"Petrol"`) and saves the chosen permanent photo and `TopSpeed` onto the new `Vehicle` or `ImplementAsset`.
 
+
+
+---
+
+## 18. Open-Source Data APIs & Clean Brand Photo Onboarding (`v3.1`)
+
+TRAMS AI integrates **8 zero-API-key open-source / public government APIs** routed zero-token via `app/orchestrator/inbuilt_open_data.py` and `app/services/open_data_apis.py` (15–60 min TTL cache):
+
+1. **Open-Meteo Weather & Field Suitability (`open-meteo`)** — Live temp, rain chance, wind & 3-day forecast + ploughing/rotavating/earthmoving/lorry suitability notes (`"Coimbatore weather today"`, `"Erode mazhai varuma?"`).
+2. **OpenStreetMap Nominatim + OSRM Routing (`osrm-nominatim`)** — Driving distance (km), travel time, one-way & round-trip estimated fuel liters & ₹ cost (`"Distance from Erode to Coimbatore lorry mileage 4.5"`).
+3. **India Post PIN Code API (`india-post`)** — Verified District, State, Division & Post Offices (`"Pincode 600001 details"`).
+4. **NHTSA vPIC Vehicle Spec API (`nhtsa-vpic`)** — 17-character VIN/Chassis decoding (also auto-triggered in `enrich_asset_specs`) and brand model lists (`"Decode VIN 1HGBH41JXMN109186"`, `"John Deere models"`).
+5. **Wikipedia Open REST v1 (`wikipedia-rest`)** — Verified summaries for machinery, implements, brands, EVs & AdBlue (`"What is a rotavator?"`).
+6. **Frankfurter ECB FX Rates (`frankfurter-ecb`)** — Live currency conversion for imported spares & equipment (`"250 USD to INR"`).
+7. **Nager.Date Public Holidays (`nager-date`)** — Public holiday calendar with India national calendar fallback for crew roster/holiday bata planning (`"Public holidays 2026 India"`).
+8. **Wikimedia + Wikipedia + Bing Brand Image Finder (`wikimedia-catalog`)** — Clean public HTTPS brand/model reference photos during onboarding (no background-removed studio cutouts; SVGs/logos/watermarks/private IPs filtered out).
+
+### Key Routing & UX Rules
+- Open-data queries run before paid cloud LLMs (`provider_key="open-data"`, `0` tokens) only when no database write/entity collision exists.
+- `AiMeterPhotoModal` keeps `generateStudioImage=false` and lets users pick between **Brand Photo (Internet)** (with up to 4 candidates + refresh) and **Uploaded Photo (`#1..#3`)**, validated with SSRF protection in `.NET` before persisting.
+- Secondary-provider quota/billing errors (`HTTP 429` / `400`) are suppressed from `fallback_notice` whenever at least one configured AI provider succeeds.
+- Neutral placeholders with `Tab · Try` autofill (`SampleTextField`) and dynamic company/trained starter cards prevent hardcoded personal names or plates across UI/API/AI prompts.

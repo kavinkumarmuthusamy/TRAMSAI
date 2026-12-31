@@ -22,9 +22,9 @@ _UNIT_MAP = (
 
 _JOB_PROMPT = (
     "To create a rental job order in TRAMS, please provide:\n\n"
-    "1. **Customer / Client Name** (e.g., Murugan)\n"
-    "2. **Tractor / Vehicle** *(plate or model, e.g., TN36AB8461 or TN56)*\n"
-    "3. **Implement** *(if the vehicle uses an implement — e.g., kalappai / IMP-0001)*\n"
+    "1. **Customer / Client Name** (e.g., Sample Client)\n"
+    "2. **Vehicle / Asset** *(plate, name, or number, e.g., AB12CD3456, Express 12674, or TRK-104)*\n"
+    "3. **Implement / Attachment** *(optional — e.g., Plough Unit, Loader Bucket, Rail Wagon)*\n"
     "4. **Unit Type & Quantity** *(e.g., 4 Hours, 3 Acres, 2 Trips)*\n"
     "5. **Rate per Unit (INR)** *(e.g., 1200; auto-filled if a matching rate card exists)*\n\n"
     "Once you share these details, I will show an orange confirmation card to review and save!"
@@ -32,7 +32,7 @@ _JOB_PROMPT = (
 
 _MAINT_PROMPT = (
     "To log a vehicle or implement maintenance record in TRAMS, please provide:\n\n"
-    "1. **Vehicle Number or Implement Asset** (e.g., TN36AB8461 or 5 kalappai / IMP-0001)\n"
+    "1. **Vehicle / Asset Number or Implement** (e.g., TRK-104, Express 12674, or Loader Bucket)\n"
     "2. **Maintenance Type** *(e.g., Oil Change, Filter Change, Tyre Service, Full Service)*\n"
     "3. **Service Reading** *(optional km or hours, e.g., 14900)*\n"
     "4. **Next Due Reading & Service Center** *(optional, must be >= service reading)*\n\n"

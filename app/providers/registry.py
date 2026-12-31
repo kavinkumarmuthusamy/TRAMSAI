@@ -227,6 +227,18 @@ class ProviderRegistry:
             )
             return mt == "unknown" or (not has_val and conf < 0.65)
 
+        def _summarize_provider_err(raw: str) -> str:
+            low = raw.lower()
+            if "429" in low or "quota" in low or "exceeded" in low or "billing" in low:
+                return "Quota limit reached"
+            if "credit balance" in low or "insufficient" in low or "400" in low:
+                return "Credits unavailable"
+            if "401" in low or "403" in low or "api key" in low:
+                return "Invalid credentials"
+            if "timeout" in low or "timed out" in low:
+                return "Timed out"
+            return "Unavailable"
+
         for idx, provider in enumerate(candidates):
             try:
                 sig = inspect.signature(provider.extract_meter_json)
@@ -246,7 +258,7 @@ class ProviderRegistry:
                 notice: str | None = None
                 if idx > 0 and failures:
                     notice = (
-                        f"{primary.display_name} vision failed ({failures[0]}); "
+                        f"{primary.display_name} was unavailable ({_summarize_provider_err(failures[0])}); "
                         f"extracted using {provider.display_name} ({provider.model_name})."
                     )
                 if _is_weak_vision_result(parsed) and idx + 1 < len(candidates):
@@ -348,5 +360,19 @@ class ProviderRegistry:
             estimated_cost_usd=round(cost, 6),
             latency_ms=max_lat,
         )
-        notice = " | ".join(failures[:2]) if failures and successes else (failures[0] if failures and not successes else None)
+        # Suppress noisy secondary-provider billing/HTTP errors whenever at least one configured AI succeeded.
+        notice: str | None = None
+        if failures and not successes:
+            def _clean_fail(msg: str) -> str:
+                low = msg.lower()
+                name = msg.split(":", 1)[0].strip() if ":" in msg else "AI Provider"
+                if "429" in low or "quota" in low or "exceeded" in low:
+                    return f"{name}: quota limit reached"
+                if "credit balance" in low or "400" in low:
+                    return f"{name}: credit balance unavailable"
+                if "401" in low or "403" in low:
+                    return f"{name}: credentials need update"
+                return f"{name}: temporarily unavailable"
+
+            notice = " · ".join(_clean_fail(f) for f in failures[:2])
         return successes, agg_usage, notice
