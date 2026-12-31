@@ -44,7 +44,7 @@ def test_build_catalog_image_queries_omits_plate_numbers() -> None:
         implement_name="Gear Drive Rotavator",
     )
     assert impl_queries
-    assert "Rotavator" in impl_queries[0]
+    assert "rotavator" in impl_queries[0].lower()
 
 
 def test_search_catalog_images_parses_and_dedupes_clean_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -70,9 +70,10 @@ def test_search_catalog_images_parses_and_dedupes_clean_candidates(monkeypatch: 
         async def get(self, url: str, params=None):
             if "bing.com" in url:
                 html_body = (
-                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/swaraj-855-fe.jpg&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://image.shutterstock.com/bad-watermark.jpg&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/swaraj-855.svg&quot;}"></a>'
+                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/swaraj-855-fe.jpg&quot;,&quot;t&quot;:&quot;Swaraj 855 FE Tractor&quot;}"></a>'
+                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/tulips-spring.jpg&quot;,&quot;t&quot;:&quot;Spring tulips garden flowers&quot;}"></a>'
+                    '<a m="{&quot;murl&quot;:&quot;https://image.shutterstock.com/bad-watermark.jpg&quot;,&quot;t&quot;:&quot;Swaraj 855 FE&quot;}"></a>'
+                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/swaraj-855.svg&quot;,&quot;t&quot;:&quot;Swaraj 855 logo&quot;}"></a>'
                 )
                 return FakeResp(200, text=html_body)
             if "en.wikipedia.org" in url:
@@ -82,8 +83,15 @@ def test_search_catalog_images_parses_and_dedupes_clean_candidates(monkeypatch: 
                         "query": {
                             "pages": {
                                 "1": {
+                                    "title": "Swaraj Tractors 855 FE",
                                     "thumbnail": {
                                         "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Swaraj_855.jpg/960px-Swaraj_855.jpg"
+                                    }
+                                },
+                                "2": {
+                                    "title": "LOS QUITUS Situacion Geografica",
+                                    "thumbnail": {
+                                        "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b2/Los_Quitus.jpg/960px-Los_Quitus.jpg"
                                     }
                                 }
                             }
@@ -106,7 +114,87 @@ def test_search_catalog_images_parses_and_dedupes_clean_candidates(monkeypatch: 
     assert "https://dealer.example.com/swaraj-855-fe.jpg" in urls
     assert "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Swaraj_855.jpg/960px-Swaraj_855.jpg" in urls
     assert not any("shutterstock" in u for u in urls)
+    assert not any("tulip" in u for u in urls)
+    assert not any("Los_Quitus" in u for u in urls)
     assert not any(u.endswith(".svg") for u in urls)
+
+
+def test_implement_image_search_rejects_flowers_and_unrelated_diagrams(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "", json_data: dict | None = None):
+            self.status_code = status_code
+            self.text = text
+            self._json_data = json_data
+
+        def json(self):
+            return self._json_data or {}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url: str, params=None):
+            if "bing.com" in url:
+                html_body = (
+                    '<a m="{&quot;murl&quot;:&quot;https://flowers.example.com/pink-tulips.jpg&quot;,&quot;t&quot;:&quot;Beautiful Spring Garden Tulips&quot;}"></a>'
+                    '<a m="{&quot;murl&quot;:&quot;https://agri.example.com/tractor-spring-cultivator.jpg&quot;,&quot;t&quot;:&quot;Tractor Spring Loaded Cultivator Implement&quot;}"></a>'
+                )
+                return FakeResp(200, text=html_body)
+            return FakeResp(
+                200,
+                json_data={
+                    "query": {
+                        "pages": {
+                            "1": {
+                                "title": "LOS QUITUS diagram",
+                                "thumbnail": {"source": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1/Quitus.jpg/800px-Quitus.jpg"},
+                            }
+                        }
+                    }
+                },
+            )
+
+    monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
+
+    urls = asyncio.run(
+        search_catalog_images(
+            asset_kind="implement",
+            implement_category="Spring Cultivator",
+            implement_name="Spring Cultivator",
+            limit=4,
+        )
+    )
+    assert urls == ["https://agri.example.com/tractor-spring-cultivator.jpg"]
+
+
+def test_build_detected_implement_items_splits_three_distinct_photos() -> None:
+    from app.ocr.meter_extractor import _build_detected_implement_items
+
+    items = _build_detected_implement_items(
+        raw_items=None,
+        per_image_notes=[
+            "Blue/red 3-tyne kalappai cultivator",
+            "Green/white SV Gear Drive Rotavator",
+            "Red spring loaded cultivator implement",
+        ],
+        image_count=3,
+        primary_idx=1,
+        default_cat="Rotavator",
+        default_name="SV Gear Drive Rotavator",
+        default_compat="Tractor",
+        default_ownership="Own",
+        default_desc="Multiple farm implements",
+    )
+    assert len(items) == 3
+    assert [i.image_index for i in items] == [0, 1, 2]
+    assert [i.implement_category for i in items] == ["Kalappai", "Rotavator", "Spring Cultivator"]
+    assert all(i.default_count == 1 for i in items)
 
 
 class _StubProvider(AiProviderInterface):
@@ -215,3 +303,43 @@ def test_multi_ai_suppresses_raw_quota_errors_when_gemini_succeeds(monkeypatch: 
     assert res.fallback_notice is None
     assert res.catalog_image_url == "https://catalog.example.com/swaraj-855-fe.jpg"
     assert len(res.catalog_image_candidates) == 2
+
+
+def test_inbuilt_write_parser_extracts_implement_count_and_ownership() -> None:
+    from app.language.normalizer import normalize_user_query
+    from app.orchestrator.inbuilt_solver import try_resolve_inbuilt
+    from app.schemas import AiChatTurnRequest, AiToolDefinition
+
+    tools = [
+        AiToolDefinition(name="create_implement", description="create implement", is_write=True, menu_key="implements", required_action="Create")
+    ]
+    req = AiChatTurnRequest(
+        message="add 3 spring kalappai own",
+        language="en",
+        company_name="Demo Fleet",
+        user_display_name="Owner",
+        reference_date="2026-12-31",
+        permitted_tools=tools,
+    )
+    res = try_resolve_inbuilt(req, normalize_user_query(req.message, "en", "2026-12-31"), [])
+    assert res is not None and res.status == "tool_calls"
+    call = res.tool_calls[0]
+    assert call.tool_name == "create_implement"
+    assert call.arguments["implementCategory"] == "Spring Cultivator"
+    assert call.arguments["ownershipType"] == "Own"
+    assert call.arguments["count"] == 3
+
+    req2 = AiChatTurnRequest(
+        message="2 rotavator rental podu",
+        language="tanglish",
+        company_name="Demo Fleet",
+        user_display_name="Owner",
+        reference_date="2026-12-31",
+        permitted_tools=tools,
+    )
+    res2 = try_resolve_inbuilt(req2, normalize_user_query(req2.message, "tanglish", "2026-12-31"), [])
+    assert res2 is not None and res2.status == "tool_calls"
+    call2 = res2.tool_calls[0]
+    assert call2.arguments["implementCategory"] == "Rotavator"
+    assert call2.arguments["ownershipType"] == "Rental"
+    assert call2.arguments["count"] == 2

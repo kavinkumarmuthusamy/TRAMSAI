@@ -532,11 +532,11 @@ _VEHICLE_PROMPT = (
 )
 
 _IMPLEMENT_PROMPT = (
-    "To add a new implement / attachment asset in TRAMS, please provide (or upload 1-3 photos in **Meter / Vehicle / Bill**):\n\n"
-    "1. **Implement Category / Master** *(e.g., Plough Unit, Loader Bucket, Rail Wagon, Trailer)*\n"
-    "2. **Implement Display Name** *(e.g., Heavy Plough Unit, Loader Bucket L-20)*\n"
-    "3. **Ownership** *(Own, Rental, Lease — defaults to Own)*\n\n"
-    "Once shared, I will auto-fill details and show an orange confirmation card to review and save!"
+    "To add an implement in TRAMS, please share (or upload 1–3 photos in **Smart Scanner**):\n\n"
+    "1. **Category** *(e.g., Rotavator, Kalappai, Spring Cultivator, Trailer)*\n"
+    "2. **Name** *(e.g., Spring Cultivator)*\n"
+    "3. **Ownership & Count** *(Own / Rental / Lease; optional quantity 1–20, default 1)*\n\n"
+    "I'll show a confirmation card before saving."
 )
 
 
@@ -557,23 +557,43 @@ def _try_asset_entry(
         return None
 
     low = (req.message or "").lower()
-    if "create_implement" in permitted and (raw_words & {"implement", "implements", "rotavator", "rotator", "kalappai", "cultivator", "plough", "trailer"}):
+    if "create_implement" in permitted and (raw_words & {"implement", "implements", "rotavator", "rotator", "kalappai", "kalapai", "cultivator", "plough", "trailer"}):
         cat = (
             "Rotavator" if raw_words & {"rotavator", "rotator"}
             else ("Spring Cultivator" if "spring" in raw_words
             else ("Trailer" if "trailer" in raw_words
-            else ("Kalappai" if raw_words & {"kalappai", "cultivator", "plough"} else None)))
+            else ("Kalappai" if raw_words & {"kalappai", "kalapai", "cultivator", "plough"} else None)))
         )
-        cleaned = re.sub(r"\b(?:add|create|new|register|implement|asset|podu|pannu|save|for|with|own|tractor)\b", " ", req.message or "", flags=re.IGNORECASE)
-        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        # Extract explicit unit count (e.g. "add 3 spring kalappai own", "count 2")
+        count_val = 1
+        cnt_m = re.search(r"\b(?:count|qty|quantity|x)\s*[:=]?\s*(\d{1,2})\b", low)
+        if not cnt_m:
+            cnt_m = re.search(r"\b(?:add|create|new|register|save)\s+(\d{1,2})\s+(?!tyne|tine|feet|ft|hp|blade)\w+", low)
+        if not cnt_m:
+            cnt_m = re.search(r"\b(\d{1,2})\s+(?:spring|rotavator|rotator|kalappai|kalapai|cultivator|plough|trailer|implement|implements)\b", low)
+        if cnt_m:
+            parsed_cnt = int(cnt_m.group(1))
+            if 1 <= parsed_cnt <= 20:
+                count_val = parsed_cnt
+
+        cleaned = re.sub(
+            r"\b(?:add|create|new|register|implement|implements|asset|podu|pannu|save|for|with|own|rental|lease|tractor|count|qty|quantity)\b",
+            " ",
+            req.message or "",
+            flags=re.IGNORECASE,
+        )
+        if count_val > 1:
+            cleaned = re.sub(rf"\b{count_val}\b", " ", cleaned, count=1)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-")
         if cat:
             return _tool_resp(
                 "create_implement",
                 {
                     "implementCategory": cat,
-                    "implementName": cleaned if len(cleaned) >= 3 else f"{cat} Implement",
+                    "implementName": cleaned if len(cleaned) >= 3 else cat,
                     "compatibleVehicleType": "Tractor",
-                    "ownershipType": "Rental" if "rental" in raw_words else "Own",
+                    "ownershipType": "Rental" if "rental" in raw_words else ("Lease" if "lease" in raw_words else "Own"),
+                    "count": count_val,
                 },
                 lang, started,
             )

@@ -13,7 +13,13 @@ from app.ocr.local_bill_ocr import (
 )
 from app.ocr.studio_image import process_studio_cutout
 from app.providers.registry import ProviderRegistry
-from app.schemas import AiAssetEnrichRequest, AiMeterExtractRequest, AiMeterExtractionResponse, AiUsageMetrics
+from app.schemas import (
+    AiAssetEnrichRequest,
+    AiDetectedImplementItem,
+    AiMeterExtractRequest,
+    AiMeterExtractionResponse,
+    AiUsageMetrics,
+)
 from app.security import sanitize_and_detect_injection
 from app.services.asset_enricher import enrich_asset_specs
 from app.services.internet_image_search import search_catalog_images
@@ -50,6 +56,7 @@ Return ONLY valid JSON with these exact keys:
   "primary_image_index": integer 0..(N-1) selecting the best full-exterior showcase angle for the catalog thumbnail (NOT the close-up plate or meter dial when a full tractor/implement photo exists),
   "subject_bbox": [ymin, xmin, ymax, xmax] integers 0..1000 framing the primary vehicle/implement in primary_image_index (or null),
   "per_image_notes": array of 1 short string per uploaded image summarizing what was read from it,
+  "detected_items": array of distinct implements when meter_type="implement" (1 object per distinct implement shown across the 1..3 photos, or 1 object if all photos show the same implement): [{"image_index": 0, "implement_category": "Rotavator|Kalappai|Spring Cultivator|Trailer|Disc Plough|Leveller|...", "implement_name": "descriptive name", "compatible_vehicle_type": "Tractor", "ownership_type": "Own", "description": "short note", "default_count": 1}],
   "bill_amount": number (grand total in INR) | null,
   "subtotal_amount": number | null,
   "tax_amount": number | null,
@@ -73,7 +80,7 @@ Return ONLY valid JSON with these exact keys:
 CRITICAL DOMAIN TRAINING RULES:
 - VEHICLE VS IMPLEMENT VS METER:
   * If photos show a TRACTOR / LORRY / JCB / HARVESTER (with or without plate/meter closeups), set meter_type="vehicle", detected_asset_kind="vehicle". If a close-up hour meter photo is included alongside the tractor, ALSO extract reading_value (Hours) and unit="Hours"!
-  * If photos show a detached attachment / implement (Rotavator, 3-tyne/5-tyne Kalappai plough, Spring Cultivator, Tractor Trailer / Private Carrier, Leveller, Disc Plough), set meter_type="implement", detected_asset_kind="implement", implement_category_hint, implement_name_hint, vehicle_type_hint="Tractor".
+  * If photos show detached attachment(s) / implement(s) (Rotavator, 3-tyne/5-tyne Kalappai plough, Spring Cultivator, Tractor Trailer / Private Carrier, Leveller, Disc Plough), set meter_type="implement", detected_asset_kind="implement", implement_category_hint, implement_name_hint, vehicle_type_hint="Tractor". VERY IMPORTANT: If 2 or 3 uploaded photos show DIFFERENT distinct implements (e.g. photo 0 = 3-Tyne Kalappai, photo 1 = SV Gear Drive Rotavator, photo 2 = Spring Cultivator), populate `detected_items` with ONE entry per distinct implement using its matching `image_index` (0, 1, or 2) and `default_count: 1`!
   * ONLY if ALL uploaded photos are purely close-up dashboard gauges, set meter_type="hour_meter"/"odometer"/"fuel_gauge".
 - MIXED TRACTOR CLUSTERS (Swaraj / Mahindra / Veethree / Digital LCD):
   * Extract the TOTAL cumulative engine hours (`HOURS` or hourglass icon), NEVER confuse `RPM 1470` or `TRIP 419.3` / `TRIP 108.2` or `12V` battery needle with total engine hours!
@@ -101,6 +108,115 @@ def _num_or_none(raw: object) -> float | None:
         except ValueError:
             return None
     return None
+
+
+def _infer_implement_category_from_text(text: str) -> str | None:
+    low = (text or "").lower()
+    if any(k in low for k in ("rotavator", "rotator", "rotary tiller", "rototiller")):
+        return "Rotavator"
+    if "spring" in low and any(k in low for k in ("cultivator", "kalappai", "kalapai", "tyne", "tine")):
+        return "Spring Cultivator"
+    if any(k in low for k in ("kalappai", "kalapai", "plough", "plow")):
+        return "Kalappai"
+    if "cultivator" in low:
+        return "Cultivator"
+    if any(k in low for k in ("disc harrow", "harrow")):
+        return "Disc Harrow"
+    if any(k in low for k in ("trailer", "trolley")):
+        return "Trailer"
+    if any(k in low for k in ("leveller", "leveler")):
+        return "Leveller"
+    if any(k in low for k in ("loader", "bucket")):
+        return "Loader Bucket"
+    return None
+
+
+def _build_detected_implement_items(
+    *,
+    raw_items: object,
+    per_image_notes: list[str],
+    image_count: int,
+    primary_idx: int,
+    default_cat: str | None,
+    default_name: str | None,
+    default_compat: str | None,
+    default_ownership: str | None,
+    default_desc: str | None,
+) -> list[AiDetectedImplementItem]:
+    items: list[AiDetectedImplementItem] = []
+    if isinstance(raw_items, list):
+        for raw in raw_items[:3]:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                img_idx = int(raw.get("image_index") if raw.get("image_index") is not None else primary_idx)
+            except (TypeError, ValueError):
+                img_idx = primary_idx
+            img_idx = max(0, min(max(0, image_count - 1), img_idx))
+            cat = sanitize_and_detect_injection(str(raw.get("implement_category") or default_cat or ""), max_chars=80).sanitized_text or None
+            name = sanitize_and_detect_injection(str(raw.get("implement_name") or cat or default_name or ""), max_chars=120).sanitized_text or None
+            if not cat and not name:
+                continue
+            compat = sanitize_and_detect_injection(str(raw.get("compatible_vehicle_type") or default_compat or "Tractor"), max_chars=60).sanitized_text or "Tractor"
+            own = str(raw.get("ownership_type") or default_ownership or "Own").strip().title()
+            if own not in {"Own", "Rental", "Lease"}:
+                own = "Own"
+            desc = sanitize_and_detect_injection(str(raw.get("description") or ""), max_chars=240).sanitized_text or None
+            try:
+                cnt = int(raw.get("default_count") or 1)
+            except (TypeError, ValueError):
+                cnt = 1
+            cnt = max(1, min(20, cnt))
+            items.append(
+                AiDetectedImplementItem(
+                    image_index=img_idx,
+                    implement_category=cat or name,
+                    implement_name=name or cat,
+                    compatible_vehicle_type=compat,
+                    ownership_type=own,
+                    description=desc,
+                    default_count=cnt,
+                )
+            )
+
+    # Safety fallback: when multiple photos describe distinct implements in per_image_notes
+    if len(items) <= 1 and image_count > 1 and len(per_image_notes) >= 2:
+        inferred_by_photo: list[AiDetectedImplementItem] = []
+        distinct_cats: set[str] = set()
+        for idx, note in enumerate(per_image_notes[:image_count]):
+            inferred_cat = _infer_implement_category_from_text(note)
+            if not inferred_cat:
+                continue
+            distinct_cats.add(inferred_cat)
+            short_name = note.split(",")[0].split(".")[0].strip()
+            clean_name = short_name[:80] if 3 <= len(short_name) <= 80 else inferred_cat
+            inferred_by_photo.append(
+                AiDetectedImplementItem(
+                    image_index=idx,
+                    implement_category=inferred_cat,
+                    implement_name=clean_name,
+                    compatible_vehicle_type=default_compat or "Tractor",
+                    ownership_type=(default_ownership if default_ownership in {"Own", "Rental", "Lease"} else "Own"),
+                    description=note[:220],
+                    default_count=1,
+                )
+            )
+        if len(distinct_cats) >= 2:
+            items = inferred_by_photo
+
+    if not items and (default_cat or default_name):
+        items.append(
+            AiDetectedImplementItem(
+                image_index=primary_idx,
+                implement_category=default_cat or default_name,
+                implement_name=default_name or default_cat,
+                compatible_vehicle_type=default_compat or "Tractor",
+                ownership_type=(default_ownership if default_ownership in {"Own", "Rental", "Lease"} else "Own"),
+                description=default_desc[:220] if default_desc else None,
+                default_count=1,
+            )
+        )
+    return items
 
 
 def _int_or_none(raw: object) -> int | None:
@@ -359,6 +475,25 @@ async def extract_meter_or_document(
         except Exception as exc:
             warnings.append(f"Studio cutout fallback skipped ({str(exc)[:80]}).")
 
+    is_implement_scan = (
+        detected_kind == "implement"
+        or meter_type == "implement"
+        or req.expected_kind.lower() == "implement"
+    )
+    detected_items: list[AiDetectedImplementItem] = []
+    if is_implement_scan:
+        detected_items = _build_detected_implement_items(
+            raw_items=parsed.get("detected_items"),
+            per_image_notes=clean_notes,
+            image_count=len(decoded_images),
+            primary_idx=primary_idx,
+            default_cat=icat_check.sanitized_text or None,
+            default_name=inam_check.sanitized_text or title_check.sanitized_text or None,
+            default_compat=vtyp_check.sanitized_text or "Tractor",
+            default_ownership=str(parsed.get("ownership_type_hint") or "Own").strip().title(),
+            default_desc=desc_check.sanitized_text or None,
+        )
+
     catalog_candidates: list[str] = []
     if settings.enable_internet_catalog_images and (
         meter_type in {"vehicle", "implement"}
@@ -366,7 +501,7 @@ async def extract_meter_or_document(
         or req.expected_kind.lower() in {"vehicle", "implement"}
     ):
         catalog_candidates = await search_catalog_images(
-            asset_kind="implement" if (detected_kind == "implement" or meter_type == "implement") else "vehicle",
+            asset_kind="implement" if is_implement_scan else "vehicle",
             brand_name=brd_check.sanitized_text or None,
             model_name=mod_check.sanitized_text or None,
             vehicle_type_name=vtyp_check.sanitized_text or None,
@@ -375,6 +510,28 @@ async def extract_meter_or_document(
             implement_name=inam_check.sanitized_text or None,
             limit=4,
         )
+
+        # Fetch relevance-verified catalog photos for each distinct detected implement card
+        if detected_items:
+            cat_cache: dict[str, list[str]] = {}
+            for item in detected_items:
+                cache_key = f"{(item.implement_category or '').lower()}|{(item.implement_name or '').lower()}"
+                if cache_key not in cat_cache:
+                    if (
+                        (item.implement_category or "").lower() == (icat_check.sanitized_text or "").lower()
+                        and (item.implement_name or "").lower() == (inam_check.sanitized_text or "").lower()
+                    ):
+                        cat_cache[cache_key] = list(catalog_candidates)
+                    else:
+                        cat_cache[cache_key] = await search_catalog_images(
+                            asset_kind="implement",
+                            implement_category=item.implement_category,
+                            implement_name=item.implement_name,
+                            limit=4,
+                        )
+                item_cands = cat_cache[cache_key]
+                item.catalog_image_candidates = item_cands
+                item.catalog_image_url = item_cands[0] if item_cands else None
 
     bill_no_clean = sanitize_and_detect_injection(str(parsed.get("bill_number") or ""), max_chars=60).sanitized_text or None
     pay_mode_clean = sanitize_and_detect_injection(str(parsed.get("payment_mode") or ""), max_chars=40).sanitized_text or None
@@ -419,6 +576,7 @@ async def extract_meter_or_document(
         studio_mime_type=studio_mime,
         catalog_image_url=catalog_candidates[0] if catalog_candidates else None,
         catalog_image_candidates=catalog_candidates,
+        detected_items=detected_items,
         bill_amount=bill_amount,
         subtotal_amount=subtotal_amount,
         tax_amount=tax_amount,

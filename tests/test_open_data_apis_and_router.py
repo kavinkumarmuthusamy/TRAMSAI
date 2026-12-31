@@ -221,6 +221,7 @@ def test_inbuilt_open_data_router_and_collision_guard(monkeypatch: pytest.Monkey
     assert res_wx is not None
     assert res_wx.usage.provider_key == "open-data"
     assert res_wx.usage.total_tokens == 0
+    assert "0 LLM Tokens" not in res_wx.reply
     assert "Suitable for tractor ploughing" in res_wx.reply
 
     # FX conversion prompt hits open-data router

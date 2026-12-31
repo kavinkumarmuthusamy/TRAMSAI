@@ -259,14 +259,12 @@ def _try_resolve_attached_media_action(
             bits.append(f"- **Vendor:** {parsed['VendorName']}")
         if parsed.get("DriverName") or parsed.get("LicenseNo"):
             bits.append(f"- **Driver:** {parsed.get('DriverName') or '-'} | **DL:** {parsed.get('LicenseNo') or '-'}")
-        if parsed.get("StudioMediaAssetId"):
-            bits.append("- **Studio Cutout:** Background removed & centered preview ready.")
         if parsed.get("MissingFields"):
             bits.append(f"- **Missing Fields:** {', '.join(str(x) for x in parsed['MissingFields'])}")
         elapsed = max(1, int((time.perf_counter() - started) * 1000))
         return AiChatTurnResponse(
             status="final_answer",
-            reply="**Extracted Data from Attached Photo:**\n" + "\n".join(bits) + "\n\nSay **'save vehicle'**, **'save implement'**, **'save expense'**, or **'save meter reading'** to review & confirm.",
+            reply="**Extracted Photo Summary:**\n" + "\n".join(bits) + "\n\nSay **'save vehicle'**, **'save implement'**, **'save expense'**, or **'save meter reading'** to confirm.",
             detected_language=lang.detected_language,
             citations=citations,
             usage=AiUsageMetrics(

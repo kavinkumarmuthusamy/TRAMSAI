@@ -96,7 +96,7 @@ async def try_resolve_open_data(
         data = await decode_vin_open_api(vin)
         if data and data.get("specs"):
             sp = data["specs"]
-            lines = [f"**VIN Decoded — `{data['vin']}`** *(Source: {data['source_name']} · 0 LLM Tokens)*\n"]
+            lines = [f"**VIN Decoded — `{data['vin']}`** *({data['source_name']})*\n"]
             label_order = [
                 ("make", "Brand / Make"),
                 ("model", "Model"),
@@ -130,7 +130,7 @@ async def try_resolve_open_data(
             pin_data = await lookup_india_pincode(query_val)
             if pin_data:
                 lines = [
-                    f"**India Post Directory — `{pin_data['query']}`** *(Source: {pin_data['source_name']} · 0 LLM Tokens)*\n",
+                    f"**India Post — `{pin_data['query']}`** *({pin_data['source_name']})*\n",
                     f"- **District:** {pin_data.get('district') or '-'} | **State:** {pin_data.get('state') or '-'}",
                 ]
                 if pin_data.get("division"):
@@ -154,7 +154,7 @@ async def try_resolve_open_data(
         fx = await convert_currency_open_api(amt, src_c, dst_c)
         if fx:
             text = (
-                f"**Currency Conversion** *(Source: {fx['source_name']} · 0 LLM Tokens)*\n\n"
+                f"**Currency Conversion** *({fx['source_name']})*\n\n"
                 f"- **{fx['amount']:,.2f} {fx['from_currency']} = {fx['converted_amount']:,.2f} {fx['to_currency']}**\n"
                 f"- **Exchange Rate:** 1 {fx['from_currency']} = {fx['unit_rate']} {fx['to_currency']} *(As of {fx['as_of']})*"
             )
@@ -172,7 +172,7 @@ async def try_resolve_open_data(
             wx = await get_weather_and_field_advisory(loc)
             if wx:
                 lines = [
-                    f"**Weather & Field Advisory — {wx['location']}** *(Source: {wx['source_name']} · 0 LLM Tokens)*\n",
+                    f"**Weather & Field Advisory — {wx['location']}** *({wx['source_name']})*\n",
                     f"- **Now:** {wx['temperature_c']}°C · {wx.get('condition') or 'Mixed'} | Humidity: {wx.get('humidity_pct')}% | Wind: {wx['wind_kmh']} km/h",
                     f"- **TRAMS Fleet / Field Tip:** {wx['field_advisory']}",
                 ]
@@ -210,7 +210,7 @@ async def try_resolve_open_data(
             )
             if rt:
                 text = (
-                    f"**Route Distance & Fuel Estimate** *(Source: {rt['source_name']} · 0 LLM Tokens)*\n\n"
+                    f"**Route & Fuel Estimate** *({rt['source_name']})*\n\n"
                     f"- **Route:** {rt['origin']} → {rt['destination']}\n"
                     f"- **One-Way Distance:** **{rt['distance_km']} km** (~{rt['duration_text']} drive)\n"
                     f"- **Fuel Assumption:** {rt['assumed_vehicle_label']} @ **{rt['mileage_kmpl']} km/L**, ₹{rt['fuel_price_inr']:.2f}/L\n"
@@ -227,7 +227,7 @@ async def try_resolve_open_data(
         hol = await get_public_holidays_open_api(year=yr, country_code=cc)
         if hol and hol.get("holidays"):
             lines = [
-                f"**Public Holidays {hol['year']} ({hol['country_code']})** *(Source: {hol['source_name']} · 0 LLM Tokens)*\n"
+                f"**Public Holidays {hol['year']} ({hol['country_code']})** *({hol['source_name']})*\n"
             ]
             for h in hol["holidays"][:12]:
                 lines.append(f"- `{h['date']}` — **{h['name']}** *({h['type']})*")
@@ -241,7 +241,7 @@ async def try_resolve_open_data(
             mm = await list_make_models_open_api(make_name)
             if mm:
                 text = (
-                    f"**Official Models — {mm['make']}** *(Source: {mm['source_name']} · {mm['total_count']} total · 0 LLM Tokens)*\n\n"
+                    f"**Official Models — {mm['make']}** *({mm['source_name']} · {mm['total_count']} total)*\n\n"
                     + ", ".join(mm["models"])
                 )
                 return _reply(text, "nhtsa-vpic", lang, started)
@@ -254,7 +254,7 @@ async def try_resolve_open_data(
             wk = await fetch_wiki_knowledge_summary(topic)
             if wk:
                 lines = [
-                    f"**{wk['title']}** *(Source: {wk['source_name']} · 0 LLM Tokens)*",
+                    f"**{wk['title']}** *({wk['source_name']})*",
                 ]
                 if wk.get("description"):
                     lines.append(f"*{wk['description']}*")

@@ -132,6 +132,18 @@ class AiMeterExtractRequest(BaseModel):
         return []
 
 
+class AiDetectedImplementItem(BaseModel):
+    image_index: int = 0
+    implement_category: str | None = None
+    implement_name: str | None = None
+    compatible_vehicle_type: str | None = "Tractor"
+    ownership_type: str | None = "Own"
+    description: str | None = None
+    default_count: int = 1
+    catalog_image_url: str | None = None
+    catalog_image_candidates: list[str] = Field(default_factory=list)
+
+
 class AiMeterExtractionResponse(BaseModel):
     meter_type: Literal[
         "hour_meter",
@@ -177,6 +189,7 @@ class AiMeterExtractionResponse(BaseModel):
     studio_mime_type: str | None = None
     catalog_image_url: str | None = None
     catalog_image_candidates: list[str] = Field(default_factory=list)
+    detected_items: list[AiDetectedImplementItem] = Field(default_factory=list)
     bill_amount: float | None = None
     subtotal_amount: float | None = None
     tax_amount: float | None = None
