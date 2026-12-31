@@ -288,6 +288,7 @@ async def enrich_asset_specs(
     base_conf = max(confs) if confs else (0.88 if final_brand and final_type else (0.75 if final_rto_state or final_brand or has_custom_asset_id else 0.4))
 
     catalog_candidates: list[str] = []
+    catalog_with_veh_candidates: list[str] = []
     knowledge_summary: str | None = None
     wiki_topic = (
         " ".join(p for p in [final_brand, final_model] if p).strip()
@@ -310,9 +311,21 @@ async def enrich_asset_specs(
             vehicle_category_name=final_cat,
             implement_category=final_impl_cat,
             implement_name=final_impl_name,
+            photo_mode="without_vehicle",
             limit=4,
         )
         if settings.enable_internet_catalog_images
+        else _empty_list()
+    )
+    img_with_veh_task = (
+        search_catalog_images(
+            asset_kind="implement",
+            implement_category=final_impl_cat,
+            implement_name=final_impl_name,
+            photo_mode="with_vehicle",
+            limit=4,
+        )
+        if settings.enable_internet_catalog_images and asset_kind == "implement"
         else _empty_list()
     )
     wiki_task = (
@@ -320,7 +333,7 @@ async def enrich_asset_specs(
         if getattr(settings, "enable_open_data_apis", True) and len(wiki_topic) >= 3
         else _empty_none()
     )
-    catalog_candidates, wiki_data = await asyncio.gather(img_task, wiki_task)
+    catalog_candidates, catalog_with_veh_candidates, wiki_data = await asyncio.gather(img_task, img_with_veh_task, wiki_task)
     if isinstance(wiki_data, dict) and wiki_data.get("summary"):
         knowledge_summary = str(wiki_data["summary"])[:320]
         if "wikipedia" not in contributing:
@@ -368,6 +381,7 @@ async def enrich_asset_specs(
         suggested_prompts=suggested_prompts,
         catalog_image_url=catalog_candidates[0] if catalog_candidates else None,
         catalog_image_candidates=catalog_candidates,
+        catalog_with_vehicle_candidates=catalog_with_veh_candidates,
         vin_decoded=vin_decoded_specs,
         knowledge_summary=knowledge_summary,
         fallback_notice=fallback_notice,

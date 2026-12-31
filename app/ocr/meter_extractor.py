@@ -50,8 +50,8 @@ Return ONLY valid JSON with these exact keys:
   "supports_implements_hint": true | false | null,
   "ownership_type_hint": "Own" | "Rental" | "Lease" | null,
   "manufacturing_year_hint": integer year | null,
-  "implement_category_hint": e.g. "Rotavator" | "Kalappai" | "Spring Cultivator" | "Trailer" | "Disc Plough" | "Leveller" | null,
-  "implement_name_hint": e.g. "SV Gear Drive Rotavator" | "3 Tyne Kalappai Cultivator" | "5 Tyne Blue Kalappai" | "Private Carrier Tractor Trailer" | null,
+  "implement_category_hint": e.g. "Rotavator" | "Kalappai" | "Duck Foot Cultivator" | "Spring Cultivator" | "Reversible MB Plough" | "Disc Plough" | "Disc Harrow" | "Trailer" | "Leveller" | null,
+  "implement_name_hint": e.g. "SV Gear Drive Rotavator" | "3 Tyne Rigid Duck Foot Cultivator" | "5 Tyne Duck Foot Cultivator" | "9 Tyne Spring Loaded Cultivator" | "Hydraulic Trailer" (always include exact visible tyne count like 3, 5, 7, 9, 11!) | null,
   "asset_description_hint": concise specs/color/stencils (e.g. "Red Swaraj 855 FE tractor with canopy & bumper", "Green/white SV Gear Drive Rotavator, Ph: 098427 21444") | null,
   "primary_image_index": integer 0..(N-1) selecting the best full-exterior showcase angle for the catalog thumbnail (NOT the close-up plate or meter dial when a full tractor/implement photo exists),
   "subject_bbox": [ymin, xmin, ymax, xmax] integers 0..1000 framing the primary vehicle/implement in primary_image_index (or null),
@@ -495,25 +495,42 @@ async def extract_meter_or_document(
         )
 
     catalog_candidates: list[str] = []
+    catalog_with_veh_candidates: list[str] = []
     if settings.enable_internet_catalog_images and (
         meter_type in {"vehicle", "implement"}
         or detected_kind in {"vehicle", "implement"}
         or req.expected_kind.lower() in {"vehicle", "implement"}
     ):
-        catalog_candidates = await search_catalog_images(
-            asset_kind="implement" if is_implement_scan else "vehicle",
-            brand_name=brd_check.sanitized_text or None,
-            model_name=mod_check.sanitized_text or None,
-            vehicle_type_name=vtyp_check.sanitized_text or None,
-            vehicle_category_name=vcat_check.sanitized_text or None,
-            implement_category=icat_check.sanitized_text or None,
-            implement_name=inam_check.sanitized_text or None,
-            limit=4,
-        )
+        if is_implement_scan:
+            catalog_candidates, catalog_with_veh_candidates = await asyncio.gather(
+                search_catalog_images(
+                    asset_kind="implement",
+                    implement_category=icat_check.sanitized_text or None,
+                    implement_name=inam_check.sanitized_text or None,
+                    photo_mode="without_vehicle",
+                    limit=4,
+                ),
+                search_catalog_images(
+                    asset_kind="implement",
+                    implement_category=icat_check.sanitized_text or None,
+                    implement_name=inam_check.sanitized_text or None,
+                    photo_mode="with_vehicle",
+                    limit=4,
+                ),
+            )
+        else:
+            catalog_candidates = await search_catalog_images(
+                asset_kind="vehicle",
+                brand_name=brd_check.sanitized_text or None,
+                model_name=mod_check.sanitized_text or None,
+                vehicle_type_name=vtyp_check.sanitized_text or None,
+                vehicle_category_name=vcat_check.sanitized_text or None,
+                limit=4,
+            )
 
-        # Fetch relevance-verified catalog photos for each distinct detected implement card
+        # Fetch both standalone (without vehicle) & with-vehicle catalog photos per distinct implement card
         if detected_items:
-            cat_cache: dict[str, list[str]] = {}
+            cat_cache: dict[str, tuple[list[str], list[str]]] = {}
             for item in detected_items:
                 cache_key = f"{(item.implement_category or '').lower()}|{(item.implement_name or '').lower()}"
                 if cache_key not in cat_cache:
@@ -521,17 +538,29 @@ async def extract_meter_or_document(
                         (item.implement_category or "").lower() == (icat_check.sanitized_text or "").lower()
                         and (item.implement_name or "").lower() == (inam_check.sanitized_text or "").lower()
                     ):
-                        cat_cache[cache_key] = list(catalog_candidates)
+                        cat_cache[cache_key] = (list(catalog_candidates), list(catalog_with_veh_candidates))
                     else:
-                        cat_cache[cache_key] = await search_catalog_images(
-                            asset_kind="implement",
-                            implement_category=item.implement_category,
-                            implement_name=item.implement_name,
-                            limit=4,
+                        no_veh, with_veh = await asyncio.gather(
+                            search_catalog_images(
+                                asset_kind="implement",
+                                implement_category=item.implement_category,
+                                implement_name=item.implement_name,
+                                photo_mode="without_vehicle",
+                                limit=4,
+                            ),
+                            search_catalog_images(
+                                asset_kind="implement",
+                                implement_category=item.implement_category,
+                                implement_name=item.implement_name,
+                                photo_mode="with_vehicle",
+                                limit=4,
+                            ),
                         )
-                item_cands = cat_cache[cache_key]
-                item.catalog_image_candidates = item_cands
-                item.catalog_image_url = item_cands[0] if item_cands else None
+                        cat_cache[cache_key] = (no_veh, with_veh)
+                standalone_cands, with_veh_cands = cat_cache[cache_key]
+                item.catalog_image_candidates = standalone_cands
+                item.catalog_with_vehicle_candidates = with_veh_cands
+                item.catalog_image_url = standalone_cands[0] if standalone_cands else None
 
     bill_no_clean = sanitize_and_detect_injection(str(parsed.get("bill_number") or ""), max_chars=60).sanitized_text or None
     pay_mode_clean = sanitize_and_detect_injection(str(parsed.get("payment_mode") or ""), max_chars=40).sanitized_text or None
@@ -576,6 +605,7 @@ async def extract_meter_or_document(
         studio_mime_type=studio_mime,
         catalog_image_url=catalog_candidates[0] if catalog_candidates else None,
         catalog_image_candidates=catalog_candidates,
+        catalog_with_vehicle_candidates=catalog_with_veh_candidates,
         detected_items=detected_items,
         bill_amount=bill_amount,
         subtotal_amount=subtotal_amount,

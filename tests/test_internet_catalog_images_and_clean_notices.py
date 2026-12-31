@@ -343,3 +343,75 @@ def test_inbuilt_write_parser_extracts_implement_count_and_ownership() -> None:
     assert call2.arguments["implementCategory"] == "Rotavator"
     assert call2.arguments["ownershipType"] == "Rental"
     assert call2.arguments["count"] == 2
+
+
+def test_implement_standalone_vs_with_vehicle_modes(monkeypatch: pytest.MonkeyPatch) -> None:
+    no_veh_q = build_catalog_image_queries(
+        asset_kind="implement",
+        implement_category="Kalappai",
+        implement_name="5 Tyne Duck Foot Cultivator",
+        photo_mode="without_vehicle",
+    )
+    with_veh_q = build_catalog_image_queries(
+        asset_kind="implement",
+        implement_category="Kalappai",
+        implement_name="5 Tyne Duck Foot Cultivator",
+        photo_mode="with_vehicle",
+    )
+    assert "white background" in no_veh_q[0].lower()
+    assert "5 tyne" in no_veh_q[0].lower()
+    assert "tractor" in with_veh_q[0].lower() and "field" in with_veh_q[0].lower()
+
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "", json_data: dict | None = None):
+            self.status_code = status_code
+            self.text = text
+            self._json_data = json_data
+
+        def json(self):
+            return self._json_data or {}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url: str, params=None):
+            if "bing.com" in url:
+                html_body = (
+                    '<a m="{&quot;murl&quot;:&quot;https://5.imimg.com/data5/duck-foot-5-tyne-white.jpg&quot;,&quot;t&quot;:&quot;5 Tyne Rigid Duck Foot Cultivator White Background Product&quot;}"></a>'
+                    '<a m="{&quot;murl&quot;:&quot;https://farm.example.com/john-deere-ploughing.jpg&quot;,&quot;t&quot;:&quot;John Deere tractor pulling reversible plough in field&quot;}"></a>'
+                    '<a m="{&quot;murl&quot;:&quot;https://farm.example.com/tractor-cultivator-field.jpg&quot;,&quot;t&quot;:&quot;Tractor pulling 5 tyne cultivator working in field&quot;}"></a>'
+                )
+                return FakeResp(200, text=html_body)
+            return FakeResp(200, json_data={"query": {"pages": {}}})
+
+    monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
+
+    standalone = asyncio.run(
+        search_catalog_images(
+            asset_kind="implement",
+            implement_category="Kalappai",
+            implement_name="5 Tyne Duck Foot Cultivator",
+            photo_mode="without_vehicle",
+            limit=4,
+        )
+    )
+    assert standalone[0] == "https://5.imimg.com/data5/duck-foot-5-tyne-white.jpg"
+    assert not any("john-deere-ploughing" in u for u in standalone)
+
+    in_field = asyncio.run(
+        search_catalog_images(
+            asset_kind="implement",
+            implement_category="Kalappai",
+            implement_name="5 Tyne Duck Foot Cultivator",
+            photo_mode="with_vehicle",
+            limit=4,
+        )
+    )
+    assert "https://farm.example.com/tractor-cultivator-field.jpg" == in_field[0]

@@ -142,6 +142,7 @@ class AiDetectedImplementItem(BaseModel):
     default_count: int = 1
     catalog_image_url: str | None = None
     catalog_image_candidates: list[str] = Field(default_factory=list)
+    catalog_with_vehicle_candidates: list[str] = Field(default_factory=list)
 
 
 class AiMeterExtractionResponse(BaseModel):
@@ -189,6 +190,7 @@ class AiMeterExtractionResponse(BaseModel):
     studio_mime_type: str | None = None
     catalog_image_url: str | None = None
     catalog_image_candidates: list[str] = Field(default_factory=list)
+    catalog_with_vehicle_candidates: list[str] = Field(default_factory=list)
     detected_items: list[AiDetectedImplementItem] = Field(default_factory=list)
     bill_amount: float | None = None
     subtotal_amount: float | None = None
@@ -240,6 +242,7 @@ class AiAssetEnrichRequest(BaseModel):
     fuel_name: str | None = Field(default=None, max_length=60)
     implement_category: str | None = Field(default=None, max_length=100)
     implement_name: str | None = Field(default=None, max_length=150)
+    implement_photo_mode: Literal["without_vehicle", "with_vehicle"] = "without_vehicle"
     preferred_provider: str | None = Field(default=None, max_length=40)
     use_multi_ai: bool = True
 
@@ -274,6 +277,7 @@ class AiAssetEnrichResponse(BaseModel):
     suggested_prompts: list[str] = Field(default_factory=list)
     catalog_image_url: str | None = None
     catalog_image_candidates: list[str] = Field(default_factory=list)
+    catalog_with_vehicle_candidates: list[str] = Field(default_factory=list)
     vin_decoded: dict[str, str] | None = None
     knowledge_summary: str | None = None
     fallback_notice: str | None = None
