@@ -1,3 +1,5 @@
+import asyncio
+import inspect
 from typing import Any
 
 from app.config import Settings
@@ -10,7 +12,7 @@ from app.providers.base import (
 )
 from app.providers.claude_provider import ClaudeProvider
 from app.providers.deepseek_provider import DeepSeekProvider
-from app.providers.gemini import GeminiProvider
+from app.providers.gemini import GeminiProvider, _extract_json_block
 from app.providers.ollama_provider import LocalOllamaProvider
 from app.providers.openai_provider import OpenAiProvider
 from app.schemas import (
@@ -199,6 +201,7 @@ class ProviderRegistry:
         instruction_prompt: str,
         mime_type: str,
         image_base64: str,
+        images: list[tuple[str, str]] | None = None,
     ) -> tuple[dict[str, Any], AiUsageMetrics, str | None]:
         candidates = self._build_candidates(
             preferred_provider,
@@ -217,16 +220,29 @@ class ProviderRegistry:
                 parsed.get("reading_value") is not None
                 or parsed.get("bill_amount") is not None
                 or bool(parsed.get("license_no"))
+                or bool(parsed.get("vehicle_hint"))
+                or bool(parsed.get("brand_hint"))
+                or bool(parsed.get("implement_category_hint"))
+                or bool(parsed.get("implement_name_hint"))
             )
             return mt == "unknown" or (not has_val and conf < 0.65)
 
         for idx, provider in enumerate(candidates):
             try:
-                parsed, usage = await provider.extract_meter_json(
-                    instruction_prompt=instruction_prompt,
-                    mime_type=mime_type,
-                    image_base64=image_base64,
-                )
+                sig = inspect.signature(provider.extract_meter_json)
+                if "images" in sig.parameters and images:
+                    parsed, usage = await provider.extract_meter_json(
+                        instruction_prompt=instruction_prompt,
+                        mime_type=mime_type,
+                        image_base64=image_base64,
+                        images=images,
+                    )
+                else:
+                    parsed, usage = await provider.extract_meter_json(
+                        instruction_prompt=instruction_prompt,
+                        mime_type=mime_type,
+                        image_base64=image_base64,
+                    )
                 notice: str | None = None
                 if idx > 0 and failures:
                     notice = (
@@ -247,3 +263,90 @@ class ProviderRegistry:
             return best_partial
 
         raise ProviderInvocationError("All configured Vision AI providers failed: " + " | ".join(failures))
+
+    async def complete_json_multi_ai(
+        self,
+        *,
+        preferred_provider: str | None = None,
+        use_multi_ai: bool = True,
+        system_prompt: str,
+        user_message: str,
+    ) -> tuple[list[tuple[str, str, dict[str, Any], AiUsageMetrics]], AiUsageMetrics, str | None]:
+        """Queries up to all enabled 3rd-party AI providers in parallel to enrich and cross-verify structured JSON."""
+        raw_pref = (preferred_provider or "").strip().lower()
+        third_party_order = ["gemini", "openai", "claude", "deepseek", "local"]
+
+        selected: list[AiProviderInterface] = []
+        if raw_pref and raw_pref not in {"", "auto", "multi", "all"}:
+            prov = self._providers.get(raw_pref)
+            if prov is not None and prov.is_enabled:
+                selected.append(prov)
+        else:
+            for key in third_party_order:
+                prov = self._providers.get(key)
+                if prov is not None and prov.is_enabled:
+                    selected.append(prov)
+                    if not use_multi_ai:
+                        break
+
+        if not selected:
+            return (
+                [],
+                AiUsageMetrics(provider_key="local-kb", model_name="trams-rto-kb", total_tokens=0),
+                None,
+            )
+
+        async def _call_one(prov: AiProviderInterface):
+            turn = await prov.complete_chat_turn(
+                system_prompt=system_prompt,
+                user_message=user_message,
+                history=[],
+                tools=[],
+                tool_round_outputs=[],
+            )
+            parsed = _extract_json_block(turn.reply_text or "")
+            return prov.provider_key, prov.model_name, parsed, turn.usage
+
+        outcomes = await asyncio.gather(*(_call_one(p) for p in selected), return_exceptions=True)
+        successes: list[tuple[str, str, dict[str, Any], AiUsageMetrics]] = []
+        failures: list[str] = []
+        prompt_tok = 0
+        comp_tok = 0
+        total_tok = 0
+        cost = 0.0
+        max_lat = 0
+
+        for idx, res in enumerate(outcomes):
+            if isinstance(res, Exception):
+                failures.append(f"{selected[idx].display_name}: {str(res)[:90]}")
+                continue
+            pkey, mname, parsed, usage = res
+            prompt_tok += usage.prompt_tokens
+            comp_tok += usage.completion_tokens
+            total_tok += usage.total_tokens
+            cost += usage.estimated_cost_usd
+            max_lat = max(max_lat, usage.latency_ms)
+            if parsed:
+                successes.append((pkey, mname, parsed, usage))
+
+        agg_key = (
+            "multi-ai"
+            if len(successes) > 1
+            else (successes[0][0] if successes else selected[0].provider_key)
+        )
+        agg_model = (
+            "+".join(s[0] for s in successes)
+            if len(successes) > 1
+            else (successes[0][1] if successes else selected[0].model_name)
+        )
+        agg_usage = AiUsageMetrics(
+            provider_key=agg_key,
+            model_name=agg_model[:80],
+            prompt_tokens=prompt_tok,
+            completion_tokens=comp_tok,
+            total_tokens=total_tok,
+            estimated_cost_usd=round(cost, 6),
+            latency_ms=max_lat,
+        )
+        notice = " | ".join(failures[:2]) if failures and successes else (failures[0] if failures and not successes else None)
+        return successes, agg_usage, notice

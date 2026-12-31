@@ -225,3 +225,20 @@ Whenever a user asks a **question**, types `"give that details"`, `"check"`, `"m
   - **Vehicle Mileage & Fuel Cost/km**: `Mileage = Distance (km) / Fuel (litres)` and `Cost per km = Total Fuel Cost / Distance (km)`.
   - **Job Billing with Discount & Balance**: `Net Total = max(0, (Qty * Rate) + Waiting - Discount)`, `Balance = max(0, Net Total - Paid)`.
   - **Driver Percentage Share + Bata**: `Crew Earning = (Job Amount * Percentage / 100) + Bata`.
+
+---
+
+### 18. Multi-Photo (1–3) Vehicle & Implement Onboarding + Studio Cutout (`create_vehicle`, `create_implement`)
+- **Sample Inputs (1 to 3 Photos Uploaded Together)**:
+  - Vehicle Bundle: Photo 1 (`Mahindra NOVO 755 DI` / `Swaraj 855 FE` tractor) + Photo 2 (`TN36BT9246` / `TN36AT4609` bolted plate) + Photo 3 (Hour Meter `1732.5` / `9110.5 HOURS`).
+  - Implement Photo: `SV Rotavator`, `3 Tyne / 5 Tyne Kalappai`, `Spring Cultivator`, or `Private Carrier Tractor Trailer` photographed outdoors against greenery or tarps.
+- **Process**:
+  1. `TRAMSAPI` (`POST /api/ai/meter-readings/analyze`) accepts 1–3 photos (`files`), stores them privately in Cloudinary, and sends them together to `TRAMSAI`.
+  2. `TRAMSAI` combines multi-angle Vision extraction, **Indian RTO & Plate-Color Fuel Decoding (`rto_decoder.py`)**, Indian tractor/EV/CNG/truck knowledge base (`asset_cracker.py`), and **3rd-Party Multi-AI Consensus (`POST /api/v1/assets/enrich` & `POST /api/ai/assets/enrich`)** across enabled providers (`gemini`, `openai`, `claude`, `deepseek`, `local`):
+     - Confirms single & joined fuel combinations (`Electric` for green plates, `Diesel`, `Petrol`, `CNG`, `LPG`, `Petrol + CNG`, `Petrol + LPG`, `Petrol + Electric`, `Diesel + Electric`).
+     - Decodes Indian State + RTO Office (e.g. `TN36` -> `Gobichettipalayam, Tamil Nadu`, `BH` Bharat Series) & ownership cues (`Black` plate -> `Rental`, `Yellow` -> Commercial).
+     - Enriches Category, Vehicle Type, Brand, Model, Supports Implements, Recommended Top Speed, Power/Capacity, and Service Interval from even **one single clue** across the AI Photo Modal, Chat (`enrich_asset_specs`), and `+ Add Vehicle` / `+ Add Implement` screens (`onAsyncEffect`).
+  3. `studio_image.py` pre-crops around the machine subject (`subject_bbox`), removes cluttered foliage/tarp backgrounds via Render-safe ONNX (`silueta.onnx` lazy-cached with bundled offline `u2netp.onnx` + GrabCut fallback), enhances clarity (`CLAHE` + sharpening), and centers onto a `960x720` transparent catalog PNG uploaded back to Cloudinary.
+- **Output & Save**:
+  - The review modal lets users toggle **Studio Cutout** vs **Original Photo #1/#2/#3**, switch **Plate Color** or **Single/Joined Fuel Chips**, inspect **3rd-Party AI & RTO Badges**, trigger **AI Collect Missing Specs**, and review/confirm the **Orange Confirmation Card** (`create_vehicle` or `create_implement`). After confirmation, `TRAMSAPI` creates approved missing masters safely (never conflating `"Petrol + CNG"` with `"Petrol"`) and saves the chosen permanent photo and `TopSpeed` onto the new `Vehicle` or `ImplementAsset`.
+

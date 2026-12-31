@@ -14,6 +14,8 @@ from app.providers.base import (
 from app.providers.registry import ProviderRegistry
 from app.rag.store import ApprovedRagStore
 from app.schemas import (
+    AiAssetEnrichRequest,
+    AiAssetEnrichResponse,
     AiChatTurnRequest,
     AiChatTurnResponse,
     AiMeterExtractRequest,
@@ -23,6 +25,7 @@ from app.schemas import (
     AiWarmupResponse,
 )
 from app.security import verify_internal_service_token
+from app.services.asset_enricher import enrich_asset_specs
 
 
 def create_app(
@@ -147,6 +150,10 @@ def create_app(
     async def rag_search(q: str, top_k: int = 4) -> AiRagSearchResponse:
         safe_k = max(1, min(10, top_k))
         return AiRagSearchResponse(query=q, citations=rag_store.search(q, top_k=safe_k))
+
+    @app.post("/api/v1/assets/enrich", response_model=AiAssetEnrichResponse, dependencies=[Depends(_require_internal_auth)])
+    async def assets_enrich(req: AiAssetEnrichRequest) -> AiAssetEnrichResponse:
+        return await enrich_asset_specs(req, registry, settings)
 
     return app
 

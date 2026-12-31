@@ -174,6 +174,7 @@ class OpenAiCompatibleProvider(AiProviderInterface):
         instruction_prompt: str,
         mime_type: str,
         image_base64: str,
+        images: list[tuple[str, str]] | None = None,
     ) -> tuple[dict[str, Any], AiUsageMetrics]:
         if not self.is_enabled:
             raise ProviderNotConfiguredError(
@@ -182,6 +183,13 @@ class OpenAiCompatibleProvider(AiProviderInterface):
         if not self.supports_vision:
             raise ProviderInvocationError(f"{self.display_name} does not support image analysis.")
 
+        image_pairs = images if images else [(mime_type, image_base64)]
+        content_blocks: list[dict[str, Any]] = [{"type": "text", "text": instruction_prompt}]
+        for idx, (m_type, b64) in enumerate(image_pairs):
+            if len(image_pairs) > 1:
+                content_blocks.append({"type": "text", "text": f"[Image #{idx + 1} (index={idx})]"})
+            content_blocks.append({"type": "image_url", "image_url": {"url": f"data:{m_type};base64,{b64}"}})
+
         body = {
             "model": self._model,
             "temperature": 0.0,
@@ -189,10 +197,7 @@ class OpenAiCompatibleProvider(AiProviderInterface):
             "messages": [
                 {
                     "role": "user",
-                    "content": [
-                        {"type": "text", "text": instruction_prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_base64}"}},
-                    ],
+                    "content": content_blocks,
                 }
             ],
         }

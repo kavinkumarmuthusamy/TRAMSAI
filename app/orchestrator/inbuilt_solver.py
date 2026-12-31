@@ -162,9 +162,46 @@ def _try_resolve_attached_media_action(
     if not isinstance(parsed, dict):
         return None
 
-    mtype = str(parsed.get("MeterType") or "").lower()
+    mtype = str(parsed.get("MeterType") or parsed.get("DetectedAssetKind") or "").lower()
     want_save = bool(words & {"add", "create", "save", "insert", "podu", "pannu", "update", "log", "record", "entry"})
     want_maint = bool(words & {"maintenance", "maintance", "service"})
+
+    if want_save and mtype == "vehicle" and "create_vehicle" in permitted:
+        v_args: dict[str, object] = {
+            "vehicleNumber": parsed.get("MatchedVehicleNumber") or parsed.get("VehicleHint") or "",
+            "categoryName": parsed.get("VehicleCategoryHint") or "Tractor",
+            "typeName": parsed.get("VehicleTypeHint") or "Tractor",
+            "brandName": parsed.get("BrandHint") or "",
+            "modelName": parsed.get("ModelHint") or "",
+            "fuelName": parsed.get("FuelTypeHint") or "Diesel",
+            "ownershipType": parsed.get("OwnershipTypeHint") or "Own",
+            "description": parsed.get("AssetDescriptionHint") or "",
+        }
+        if parsed.get("ReadingValue") is not None:
+            v_args["currentKilometers"] = parsed["ReadingValue"]
+        if parsed.get("TopSpeedHint") is not None:
+            v_args["topSpeed"] = parsed["TopSpeedHint"]
+        if parsed.get("SupportsImplementsHint") is not None:
+            v_args["supportsImplements"] = bool(parsed["SupportsImplementsHint"])
+        use_orig = bool(words & {"original", "raw", "orginal"})
+        chosen_mid = parsed.get("PrimaryMediaAssetId") if use_orig else (parsed.get("StudioMediaAssetId") or req.media_context.media_asset_id)
+        if chosen_mid:
+            v_args["imageMediaAssetId"] = chosen_mid
+        return _ok_tool("create_vehicle", v_args, lang, citations, started)
+
+    if want_save and mtype == "implement" and "create_implement" in permitted:
+        i_args: dict[str, object] = {
+            "implementCategory": parsed.get("ImplementCategoryHint") or "Rotavator",
+            "implementName": parsed.get("ImplementNameHint") or parsed.get("DocumentTitle") or "Implement Asset",
+            "compatibleVehicleType": parsed.get("VehicleTypeHint") or "Tractor",
+            "ownershipType": parsed.get("OwnershipTypeHint") or "Own",
+            "description": parsed.get("AssetDescriptionHint") or "",
+        }
+        use_orig = bool(words & {"original", "raw", "orginal"})
+        chosen_mid = parsed.get("PrimaryMediaAssetId") if use_orig else (parsed.get("StudioMediaAssetId") or req.media_context.media_asset_id)
+        if chosen_mid:
+            i_args["imageMediaAssetId"] = chosen_mid
+        return _ok_tool("create_implement", i_args, lang, citations, started)
 
     if want_save and mtype == "expense_bill" and parsed.get("BillAmount") and "create_expense" in permitted:
         args: dict[str, object] = {
@@ -202,8 +239,18 @@ def _try_resolve_attached_media_action(
 
     if not want_save and bool(words & {"what", "show", "read", "extract", "summary", "details", "check", "enna"}):
         bits = [f"- **Detected Kind:** {mtype or 'photo'}"]
-        if parsed.get("MatchedVehicleNumber"):
-            bits.append(f"- **Vehicle:** {parsed['MatchedVehicleNumber']}")
+        if parsed.get("VehicleCategoryHint") or parsed.get("VehicleTypeHint"):
+            bits.append(f"- **Category / Type:** {parsed.get('VehicleCategoryHint') or '-'} / {parsed.get('VehicleTypeHint') or '-'}")
+        if parsed.get("BrandHint") or parsed.get("ModelHint"):
+            bits.append(f"- **Brand / Model:** {parsed.get('BrandHint') or '-'} {parsed.get('ModelHint') or ''}".strip())
+        if parsed.get("FuelTypeHint"):
+            bits.append(f"- **Confirmed Fuel:** {parsed['FuelTypeHint']}")
+        if parsed.get("RtoOffice") or parsed.get("RtoState"):
+            bits.append(f"- **RTO Region:** {', '.join(p for p in (parsed.get('RtoOffice'), parsed.get('RtoState')) if p)}")
+        if parsed.get("MatchedVehicleNumber") or parsed.get("VehicleHint"):
+            bits.append(f"- **Vehicle:** {parsed.get('MatchedVehicleNumber') or parsed.get('VehicleHint')}")
+        if parsed.get("ImplementCategoryHint") or parsed.get("ImplementNameHint"):
+            bits.append(f"- **Implement:** {parsed.get('ImplementNameHint') or '-'} ({parsed.get('ImplementCategoryHint') or '-'})")
         if parsed.get("ReadingValue") is not None:
             bits.append(f"- **Reading:** {parsed['ReadingValue']} {parsed.get('Unit') or ''}".strip())
         if parsed.get("BillAmount") is not None:
@@ -212,10 +259,14 @@ def _try_resolve_attached_media_action(
             bits.append(f"- **Vendor:** {parsed['VendorName']}")
         if parsed.get("DriverName") or parsed.get("LicenseNo"):
             bits.append(f"- **Driver:** {parsed.get('DriverName') or '-'} | **DL:** {parsed.get('LicenseNo') or '-'}")
+        if parsed.get("StudioMediaAssetId"):
+            bits.append("- **Studio Cutout:** Background removed & centered preview ready.")
+        if parsed.get("MissingFields"):
+            bits.append(f"- **Missing Fields:** {', '.join(str(x) for x in parsed['MissingFields'])}")
         elapsed = max(1, int((time.perf_counter() - started) * 1000))
         return AiChatTurnResponse(
             status="final_answer",
-            reply="**Extracted Data from Attached Photo:**\n" + "\n".join(bits) + "\n\nSay **'save expense'** or **'save meter reading'** to review & confirm.",
+            reply="**Extracted Data from Attached Photo:**\n" + "\n".join(bits) + "\n\nSay **'save vehicle'**, **'save implement'**, **'save expense'**, or **'save meter reading'** to review & confirm.",
             detected_language=lang.detected_language,
             citations=citations,
             usage=AiUsageMetrics(
@@ -475,6 +526,16 @@ def try_resolve_inbuilt(
         if "search_drivers" in permitted:
             drv_q = _clean_lookup_q("driver", "drivers", "license", "licence", "expiring", "expiry", "date", "dates")
             return _ok_tool("search_drivers", {"query": drv_q} if drv_q else {}, lang, citations, started)
+
+    # 4b. Plate RTO Decode / 3rd-Party AI Asset Spec Enrichment ("TN36AT4609 rto specs", "Tata Nexon EV details", "3rd party ai Swaraj 855")
+    if "enrich_asset_specs" in permitted and (
+        words & {"rto", "specs", "spec", "decode", "enrich", "third", "3rd", "party", "capacity", "horsepower"}
+        or (bool(veh_plate) and bool(words & {"ev", "hybrid", "cng", "lpg", "plate", "fuel", "green", "yellow", "white", "black"}) and not (words & {"expense", "expenses", "diesel", "job", "jobs", "rate", "maintenance"}))
+    ):
+        en_args: dict[str, object] = {"query": (req.message or "")[:280], "useMultiAi": True}
+        if veh_plate:
+            en_args["vehicleNumber"] = veh_plate
+        return _ok_tool("enrich_asset_specs", en_args, lang, citations, started)
 
     # 5. Vehicle / Implement lookup
     if (

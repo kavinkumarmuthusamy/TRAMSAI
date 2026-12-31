@@ -198,23 +198,28 @@ class GeminiProvider(AiProviderInterface):
         instruction_prompt: str,
         mime_type: str,
         image_base64: str,
+        images: list[tuple[str, str]] | None = None,
     ) -> tuple[dict[str, Any], AiUsageMetrics]:
         if not self.is_enabled:
             raise ProviderNotConfiguredError("Gemini provider is disabled because GEMINI_API_KEY is missing.")
+
+        image_pairs = images if images else [(mime_type, image_base64)]
+        parts_payload: list[dict[str, Any]] = [{"text": instruction_prompt}]
+        for idx, (m_type, b64) in enumerate(image_pairs):
+            if len(image_pairs) > 1:
+                parts_payload.append({"text": f"[Image #{idx + 1} (index={idx})]"})
+            parts_payload.append({"inlineData": {"mimeType": m_type, "data": b64}})
 
         body = {
             "contents": [
                 {
                     "role": "user",
-                    "parts": [
-                        {"text": instruction_prompt},
-                        {"inlineData": {"mimeType": mime_type, "data": image_base64}},
-                    ],
+                    "parts": parts_payload,
                 }
             ],
             "generationConfig": {
                 "temperature": 0.0,
-                "maxOutputTokens": 900,
+                "maxOutputTokens": 1200,
                 "responseMimeType": "application/json",
             },
         }

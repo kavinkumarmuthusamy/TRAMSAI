@@ -107,24 +107,74 @@ class AiProviderStatusItem(BaseModel):
     reason: str | None = None
 
 
+class AiInputImage(BaseModel):
+    mime_type: str = Field(default="image/jpeg", max_length=60)
+    image_base64: str = Field(..., min_length=16)
+
+
 class AiMeterExtractRequest(BaseModel):
     preferred_provider: str | None = None
     expected_kind: str = Field(default="auto", max_length=30)
     language: str = Field(default="en", max_length=20)
     vehicle_hint: str | None = Field(default=None, max_length=80)
     mime_type: str = Field(default="image/jpeg", max_length=60)
-    image_base64: str = Field(..., min_length=16)
+    image_base64: str = Field(default="")
+    images: list[AiInputImage] = Field(default_factory=list, max_length=3)
     raw_ocr_text: str | None = Field(default=None, max_length=6000)
+    generate_studio_image: bool = True
     allow_failover: bool | None = None
+
+    def resolved_images(self) -> list[AiInputImage]:
+        if self.images:
+            return self.images[:3]
+        if self.image_base64.strip():
+            return [AiInputImage(mime_type=self.mime_type, image_base64=self.image_base64)]
+        return []
 
 
 class AiMeterExtractionResponse(BaseModel):
-    meter_type: Literal["hour_meter", "odometer", "fuel_gauge", "expense_bill", "driver_license", "unknown"] = "unknown"
+    meter_type: Literal[
+        "hour_meter",
+        "odometer",
+        "fuel_gauge",
+        "expense_bill",
+        "driver_license",
+        "vehicle",
+        "implement",
+        "unknown",
+    ] = "unknown"
+    detected_asset_kind: str | None = None
     document_title: str | None = None
     reading_value: float | None = None
     unit: str | None = None
     confidence: float = 0.0
     vehicle_hint: str | None = None
+    vehicle_category_hint: str | None = None
+    vehicle_type_hint: str | None = None
+    brand_hint: str | None = None
+    model_hint: str | None = None
+    fuel_type_hint: str | None = None
+    plate_color: str | None = None
+    rto_state: str | None = None
+    rto_office: str | None = None
+    plate_series_type: str | None = None
+    fuel_signals: list[str] = Field(default_factory=list)
+    top_speed_hint: float | None = None
+    typical_power_or_capacity: str | None = None
+    service_interval_hint: str | None = None
+    contributing_providers: list[str] = Field(default_factory=list)
+    supports_implements_hint: bool | None = None
+    ownership_type_hint: str | None = None
+    manufacturing_year_hint: int | None = None
+    implement_category_hint: str | None = None
+    implement_name_hint: str | None = None
+    asset_description_hint: str | None = None
+    missing_fields: list[str] = Field(default_factory=list)
+    per_image_notes: list[str] = Field(default_factory=list)
+    primary_image_index: int = 0
+    subject_bbox: list[int] | None = None
+    studio_image_base64: str | None = None
+    studio_mime_type: str | None = None
     bill_amount: float | None = None
     subtotal_amount: float | None = None
     tax_amount: float | None = None
@@ -161,6 +211,54 @@ class AiWarmupResponse(BaseModel):
     active_model_name: str | None = None
     probe_reply: str | None = None
     fallback_notice: str | None = None
+
+
+class AiAssetEnrichRequest(BaseModel):
+    asset_kind: Literal["auto", "vehicle", "implement"] = "auto"
+    query: str | None = Field(default=None, max_length=300)
+    vehicle_number: str | None = Field(default=None, max_length=40)
+    plate_color: str | None = Field(default=None, max_length=30)
+    brand_name: str | None = Field(default=None, max_length=80)
+    model_name: str | None = Field(default=None, max_length=120)
+    vehicle_category_name: str | None = Field(default=None, max_length=80)
+    vehicle_type_name: str | None = Field(default=None, max_length=80)
+    fuel_name: str | None = Field(default=None, max_length=60)
+    implement_category: str | None = Field(default=None, max_length=100)
+    implement_name: str | None = Field(default=None, max_length=150)
+    preferred_provider: str | None = Field(default=None, max_length=40)
+    use_multi_ai: bool = True
+
+
+class AiAssetEnrichResponse(BaseModel):
+    asset_kind: Literal["vehicle", "implement", "unknown"] = "vehicle"
+    vehicle_number: str | None = None
+    rto_state: str | None = None
+    rto_office: str | None = None
+    plate_color: str | None = None
+    plate_series_type: str | None = None
+    brand_name: str | None = None
+    model_name: str | None = None
+    vehicle_category_name: str | None = None
+    vehicle_type_name: str | None = None
+    fuel_type_name: str | None = None
+    fuel_signals: list[str] = Field(default_factory=list)
+    supports_implements: bool | None = None
+    recommended_top_speed: float | None = None
+    manufacturing_year_hint: int | None = None
+    ownership_type_hint: str | None = None
+    typical_power_or_capacity: str | None = None
+    service_interval_hint: str | None = None
+    implement_category: str | None = None
+    implement_name: str | None = None
+    compatible_vehicle_type: str | None = None
+    description: str | None = None
+    confidence: float = 0.0
+    contributing_providers: list[str] = Field(default_factory=list)
+    consensus_notes: list[str] = Field(default_factory=list)
+    missing_fields: list[str] = Field(default_factory=list)
+    suggested_prompts: list[str] = Field(default_factory=list)
+    fallback_notice: str | None = None
+    usage: AiUsageMetrics
 
 
 

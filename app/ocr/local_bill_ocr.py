@@ -127,13 +127,15 @@ def parse_trams_ocr_text(
             "warnings": [],
         }
 
-    # 2. Check Expense / Fuel / Toll / Workshop Bill
-    has_bill_signals = exp == "expense_bill" or any(
-        k in low for k in (
-            "invoice", "bill", "receipt", "gst", "cgst", "sgst", "total", "amount", "amt", "sale", "rs", "inr",
-            "diesel", "petrol", "hsd", "xtramile", "turbojet", "unleaded", "fuel",
-            "indianoil", "iocl", "bharat", "bpcl", "hpcl", "nayara", "shell", "jio-bp",
-            "toll", "fastag", "service", "workshop", "spares", "litre", "liter", "vol", "qty",
+    # 2. Check Expense / Fuel / Toll / Workshop Bill (use word boundaries so 'HOURS 12V' never hits 'rs 12')
+    has_bill_signals = exp == "expense_bill" or (
+        exp not in {"hour_meter", "odometer", "fuel_gauge"}
+        and bool(
+            re.search(
+                r"\b(?:invoice|bill|receipt|gst|cgst|sgst|total|amount|amt|sale|inr|diesel|petrol|hsd|xtramile|turbojet|unleaded|indianoil|iocl|bharat|bpcl|hpcl|nayara|shell|jio-bp|toll|fastag|service|workshop|spares|litre|liter|vol|qty)\b|\brs\.?(?=\s*\d)|₹",
+                low,
+            )
+            or ("fuel" in low and "%" not in low and "hours" not in low)
         )
     )
 
@@ -156,7 +158,7 @@ def parse_trams_ocr_text(
 
     bill_amount = _clean_num(total_m.group(1)) if total_m else None
     if bill_amount is None and has_bill_signals:
-        money_hits = [_clean_num(m) for m in re.findall(r"(?:rs\.?|inr|₹)\s*(\d[\d,]*(?:\.\d{1,2})?)", text, re.IGNORECASE)]
+        money_hits = [_clean_num(m) for m in re.findall(r"(?:\brs\.?|\binr\b|₹)\s*(\d[\d,]*(?:\.\d{1,2})?)", text, re.IGNORECASE)]
         money_hits = [v for v in money_hits if v is not None and v > 0]
         if money_hits:
             bill_amount = max(money_hits)
@@ -220,20 +222,29 @@ def parse_trams_ocr_text(
         else ("Full Engine Service" if ("service" in low or "overhaul" in low) else None)))
     )
 
-    # Meter reading (also extracted if printed on fuel bunk slip!)
+    # Meter reading (avoid mistaking TRIP A/B, RPM, or battery voltage for total cumulative Hours/ODO)
     reading_val: float | None = None
     unit: str | None = None
     meter_type = "unknown"
 
-    hrs_m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(?:hrs?|hours?|h)\b|(?:total\s*hours?|hour|hrs?|hm)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)", text, re.IGNORECASE)
-    km_m = re.search(r"(?:odo(?:meter)?|reading|km|kms)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:km|kms|odo)\b", text, re.IGNORECASE)
+    cleaned_for_hrs = re.sub(r"\b(?:rpm|trip\s*[ab]?)\s*[:=-]?\s*\d[\d,]*(?:\.\d+)?", " ", text, flags=re.IGNORECASE)
+    hrs_matches = list(
+        re.finditer(
+            r"(\d[\d,]*(?:\.\d+)?)\s*(?:hrs?|hours?)\b|(?:total\s*hours?|hour\s*meter|hrs?|hm)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)",
+            cleaned_for_hrs,
+            re.IGNORECASE,
+        )
+    )
+    hrs_vals = [_clean_num(m.group(1) or m.group(2)) for m in hrs_matches]
+    hrs_vals = [v for v in hrs_vals if v is not None]
+    km_m = re.search(r"(?:odo(?:meter)?|reading|km|kms)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:km|kms|odo)\b", cleaned_for_hrs, re.IGNORECASE)
     fuel_pct_m = re.search(r"fuel\s*(?:level)?\s*[:=-]?\s*(\d{1,3})\s*%", text, re.IGNORECASE)
 
-    if hrs_m and exp in {"auto", "hour_meter"}:
-        reading_val = _clean_num(hrs_m.group(1) or hrs_m.group(2))
+    if hrs_vals and exp in {"auto", "hour_meter", "vehicle"}:
+        reading_val = max(hrs_vals)
         unit = "Hours"
         meter_type = "hour_meter"
-    elif km_m and exp in {"auto", "odometer", "expense_bill"}:
+    elif km_m and exp in {"auto", "odometer", "expense_bill", "vehicle"}:
         reading_val = _clean_num(km_m.group(1) or km_m.group(2))
         if exp != "expense_bill" and not has_bill_signals:
             unit = "Kilometers"

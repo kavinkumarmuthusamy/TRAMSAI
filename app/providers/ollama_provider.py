@@ -169,6 +169,7 @@ class LocalOllamaProvider(AiProviderInterface):
         instruction_prompt: str,
         mime_type: str,
         image_base64: str,
+        images: list[tuple[str, str]] | None = None,
     ) -> tuple[dict[str, Any], AiUsageMetrics]:
         if not self.is_enabled:
             raise ProviderNotConfiguredError("Local Ollama LLM is disabled.")
@@ -176,6 +177,8 @@ class LocalOllamaProvider(AiProviderInterface):
             raise ProviderUnsupportedCapabilityError(
                 f"Local Ollama model '{self._model}' is not configured for image OCR."
             )
+
+        image_b64_list = [b64 for _, b64 in images] if images else [image_base64]
 
         started = time.perf_counter()
         try:
@@ -189,7 +192,7 @@ class LocalOllamaProvider(AiProviderInterface):
                             {
                                 "role": "user",
                                 "content": instruction_prompt,
-                                "images": [image_base64],
+                                "images": image_b64_list,
                             }
                         ],
                         "options": {"temperature": 0.1},

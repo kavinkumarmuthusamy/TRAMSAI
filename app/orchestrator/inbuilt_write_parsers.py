@@ -2,6 +2,8 @@ import re
 import time
 
 from app.language.normalizer import LanguageAnalysis
+from app.ocr.asset_cracker import enrich_multi_asset_extraction
+from app.ocr.rto_decoder import normalize_fuel_combination
 from app.orchestrator.inbuilt_ops_parsers import (
     try_expense_update_or_delete,
     try_job_entry,
@@ -521,6 +523,109 @@ def _try_expense_entry(
     return _clarification_resp(_EXPENSE_PROMPT, lang, started)
 
 
+_VEHICLE_PROMPT = (
+    "To add a new vehicle in TRAMS, please provide (or upload 1-3 vehicle photos in **Meter / Vehicle / Bill**):\n\n"
+    "1. **Vehicle Registration Number** (e.g., TN36BT9246, TN36AT4609)\n"
+    "2. **Vehicle Type & Brand** *(e.g., Tractor - Mahindra NOVO 755 DI, Swaraj 855 FE, Lorry - Ashok Leyland)*\n"
+    "3. **Fuel Type & Meter Reading** *(Diesel/Petrol; optional current hours/km e.g., 1732.5)*\n\n"
+    "Once shared, I will auto-fill Category, Type, Brand & Fuel and open an orange confirmation card!"
+)
+
+_IMPLEMENT_PROMPT = (
+    "To add a new implement asset in TRAMS, please provide (or upload 1-3 photos in **Meter / Vehicle / Bill**):\n\n"
+    "1. **Implement Category / Master** *(e.g., Rotavator, Kalappai, Spring Cultivator, Trailer)*\n"
+    "2. **Implement Display Name** *(e.g., SV Gear Drive Rotavator, 3 Tyne Kalappai)*\n"
+    "3. **Ownership** *(Own, Rental, Lease — defaults to Own)*\n\n"
+    "Once shared, I will auto-fill details and show an orange confirmation card to review and save!"
+)
+
+
+def _try_asset_entry(
+    req: AiChatTurnRequest,
+    lang: LanguageAnalysis,
+    words: set[str],
+    veh_plate: str | None,
+    permitted: set[str],
+    started: float,
+) -> AiChatTurnResponse | None:
+    raw_words = set(re.findall(r"[a-z0-9_]+", (req.message or "").lower()))
+    if _is_read_question_not_write(req.message or "", raw_words):
+        return None
+    if raw_words & {"rate", "job", "jobs", "expense", "expenses", "salary", "wage", "payment", "payments", "maintenance", "maintance", "service", "meter"}:
+        return None
+    if not (raw_words & {"add", "create", "new", "register", "podu", "pannu", "save"}):
+        return None
+
+    low = (req.message or "").lower()
+    if "create_implement" in permitted and (raw_words & {"implement", "implements", "rotavator", "rotator", "kalappai", "cultivator", "plough", "trailer"}):
+        cat = (
+            "Rotavator" if raw_words & {"rotavator", "rotator"}
+            else ("Spring Cultivator" if "spring" in raw_words
+            else ("Trailer" if "trailer" in raw_words
+            else ("Kalappai" if raw_words & {"kalappai", "cultivator", "plough"} else None)))
+        )
+        cleaned = re.sub(r"\b(?:add|create|new|register|implement|asset|podu|pannu|save|for|with|own|tractor)\b", " ", req.message or "", flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if cat:
+            return _tool_resp(
+                "create_implement",
+                {
+                    "implementCategory": cat,
+                    "implementName": cleaned if len(cleaned) >= 3 else f"{cat} Implement",
+                    "compatibleVehicleType": "Tractor",
+                    "ownershipType": "Rental" if "rental" in raw_words else "Own",
+                },
+                lang, started,
+            )
+        return _clarification_resp(_IMPLEMENT_PROMPT, lang, started)
+
+    if "create_vehicle" in permitted and (raw_words & {"vehicle", "vevhicel", "vevicel", "tractor", "lorry", "jcb", "harvester", "tipper", "ev", "car", "suv", "van", "pickup", "bus", "auto", "scooter"}):
+        plate_color = "green" if ("green" in raw_words and ("plate" in raw_words or "number" in raw_words or "ev" in raw_words)) else ("black" if "black" in raw_words and "plate" in raw_words else ("yellow" if "yellow" in raw_words and "plate" in raw_words else None))
+        kb_filled = enrich_multi_asset_extraction(
+            {
+                "meter_type": "vehicle",
+                "detected_asset_kind": "vehicle",
+                "plate_color": plate_color,
+                "detected_text": req.message or "",
+            },
+            raw_ocr_hint=req.message,
+            expected_kind="vehicle",
+            vehicle_hint=veh_plate,
+            image_count=1,
+        )
+        brand = kb_filled.get("brand_hint")
+        vtype = kb_filled.get("vehicle_type_hint") or ("Lorry" if "lorry" in raw_words else ("Backhoe Loader" if "jcb" in raw_words else ("Harvester" if "harvester" in raw_words else "Tractor")))
+        vcat = kb_filled.get("vehicle_category_hint") or ("Commercial" if vtype in {"Lorry", "Mini Truck", "Pickup", "Bus"} else vtype)
+        fuel = normalize_fuel_combination(kb_filled.get("fuel_type_hint"), context_text=req.message, plate_color=plate_color) or kb_filled.get("fuel_type_hint") or "Diesel"
+        if veh_plate and brand:
+            model = kb_filled.get("model_hint") or ""
+            if not model:
+                model = re.sub(r"\b(?:add|create|new|register|vehicle|vevhicel|tractor|lorry|ev|electric|diesel|desiel|petrol|cng|lpg|gas|own|rental|podu|pannu|save|plate|green|yellow|white|black)\b", " ", req.message or "", flags=re.IGNORECASE)
+                model = model.replace(veh_plate, " ").strip()
+                model = re.sub(rf"\b{re.escape(brand)}\b", " ", model, flags=re.IGNORECASE)
+                model = re.sub(r"\s+", " ", model).strip(" +,-")
+            desc_bits = [p for p in [kb_filled.get("typical_power_or_capacity"), f"RTO: {kb_filled.get('rto_office')}, {kb_filled.get('rto_state')}" if kb_filled.get("rto_state") else None] if p]
+            payload_args: dict[str, object] = {
+                "vehicleNumber": veh_plate,
+                "categoryName": vcat,
+                "typeName": vtype,
+                "brandName": brand,
+                "modelName": model[:60] if model else "",
+                "fuelName": fuel,
+                "supportsImplements": bool(kb_filled.get("supports_implements_hint") if kb_filled.get("supports_implements_hint") is not None else (vtype == "Tractor")),
+            }
+            if kb_filled.get("top_speed_hint") is not None:
+                payload_args["topSpeed"] = kb_filled["top_speed_hint"]
+            if kb_filled.get("ownership_type_hint"):
+                payload_args["ownershipType"] = kb_filled["ownership_type_hint"]
+            if desc_bits:
+                payload_args["description"] = " | ".join(desc_bits)[:300]
+            return _tool_resp("create_vehicle", payload_args, lang, started)
+        return _clarification_resp(_VEHICLE_PROMPT, lang, started)
+
+    return None
+
+
 def try_resolve_inbuilt_writes(
     req: AiChatTurnRequest,
     lang: LanguageAnalysis,
@@ -531,9 +636,10 @@ def try_resolve_inbuilt_writes(
     permitted: set[str],
     started: float,
 ) -> AiChatTurnResponse | None:
-    """Zero-token deterministic parsers for User, Salary, Payment, Job, Maintenance, and Expense entries."""
+    """Zero-token deterministic parsers for User, Asset, Salary, Payment, Job, Maintenance, and Expense entries."""
     return (
         _try_user_entry(req, lang, words, permitted, started)
+        or _try_asset_entry(req, lang, words, veh_plate, permitted, started)
         or _try_salary_entry(req, lang, words, nums, permitted, started)
         or _try_payment_entry(req, lang, words, nums, permitted, started)
         or try_job_update(req, lang, words, None, date_args, permitted, started, _tool_resp)

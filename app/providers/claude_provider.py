@@ -158,30 +158,38 @@ class ClaudeProvider(AiProviderInterface):
         instruction_prompt: str,
         mime_type: str,
         image_base64: str,
+        images: list[tuple[str, str]] | None = None,
     ) -> tuple[dict[str, Any], AiUsageMetrics]:
         if not self.is_enabled:
             raise ProviderNotConfiguredError(
                 "Anthropic Claude is disabled because ANTHROPIC_API_KEY is not configured."
             )
 
+        image_pairs = images if images else [(mime_type, image_base64)]
+        content_blocks: list[dict[str, Any]] = []
+        for idx, (m_type, b64) in enumerate(image_pairs):
+            if len(image_pairs) > 1:
+                content_blocks.append({"type": "text", "text": f"[Image #{idx + 1} (index={idx})]"})
+            content_blocks.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": m_type,
+                        "data": b64,
+                    },
+                }
+            )
+        content_blocks.append({"type": "text", "text": instruction_prompt})
+
         body = {
             "model": self._model,
-            "max_tokens": 900,
+            "max_tokens": 1200,
             "temperature": 0.0,
             "messages": [
                 {
                     "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": mime_type,
-                                "data": image_base64,
-                            },
-                        },
-                        {"type": "text", "text": instruction_prompt},
-                    ],
+                    "content": content_blocks,
                 }
             ],
         }
