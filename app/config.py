@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     enable_internet_catalog_images: bool = Field(default=True, alias="ENABLE_INTERNET_CATALOG_IMAGES")
     enable_open_data_apis: bool = Field(default=True, alias="ENABLE_OPEN_DATA_APIS")
     default_fuel_price_inr: float = Field(default=94.0, alias="DEFAULT_FUEL_PRICE_INR")
+    serper_api_key: str = Field(default="", alias="SERPER_API_KEY")
+    brave_search_api_key: str = Field(default="", alias="BRAVE_SEARCH_API_KEY")
+    google_cse_api_key: str = Field(default="", alias="GOOGLE_CSE_API_KEY")
+    google_cse_cx: str = Field(default="", alias="GOOGLE_CSE_CX")
+    tramsai_public_base_url: str = Field(default="", alias="TRAMSAI_PUBLIC_BASE_URL")
+    render_external_url: str = Field(default="", alias="RENDER_EXTERNAL_URL")
+
+    def resolved_public_base_url(self) -> str:
+        return (self.tramsai_public_base_url or self.render_external_url or "").strip().rstrip("/")
 
     def resolved_docs_path(self) -> Path:
         raw = Path(self.approved_docs_dir)

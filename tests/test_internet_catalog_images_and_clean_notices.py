@@ -67,15 +67,19 @@ def test_search_catalog_images_parses_and_dedupes_clean_candidates(monkeypatch: 
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-        async def get(self, url: str, params=None):
-            if "bing.com" in url:
-                html_body = (
-                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/swaraj-855-fe.jpg&quot;,&quot;t&quot;:&quot;Swaraj 855 FE Tractor&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/tulips-spring.jpg&quot;,&quot;t&quot;:&quot;Spring tulips garden flowers&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://image.shutterstock.com/bad-watermark.jpg&quot;,&quot;t&quot;:&quot;Swaraj 855 FE&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://dealer.example.com/swaraj-855.svg&quot;,&quot;t&quot;:&quot;Swaraj 855 logo&quot;}"></a>'
+        async def get(self, url: str, params=None, headers=None):
+            if "api.openverse.org" in url:
+                return FakeResp(
+                    200,
+                    json_data={
+                        "results": [
+                            {"title": "Swaraj 855 FE Tractor", "url": "https://dealer.example.com/swaraj-855-fe.jpg", "source": "flickr"},
+                            {"title": "Spring tulips garden flowers", "url": "https://dealer.example.com/tulips-spring.jpg", "source": "flickr"},
+                            {"title": "Swaraj 855 FE", "url": "https://image.shutterstock.com/bad-watermark.jpg", "source": "stock"},
+                            {"title": "Swaraj 855 logo", "url": "https://dealer.example.com/swaraj-855.svg", "source": "web"},
+                        ]
+                    },
                 )
-                return FakeResp(200, text=html_body)
             if "en.wikipedia.org" in url:
                 return FakeResp(
                     200,
@@ -139,13 +143,17 @@ def test_implement_image_search_rejects_flowers_and_unrelated_diagrams(monkeypat
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-        async def get(self, url: str, params=None):
-            if "bing.com" in url:
-                html_body = (
-                    '<a m="{&quot;murl&quot;:&quot;https://flowers.example.com/pink-tulips.jpg&quot;,&quot;t&quot;:&quot;Beautiful Spring Garden Tulips&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://agri.example.com/tractor-spring-cultivator.jpg&quot;,&quot;t&quot;:&quot;Tractor Spring Loaded Cultivator Implement&quot;}"></a>'
+        async def get(self, url: str, params=None, headers=None):
+            if "api.openverse.org" in url:
+                return FakeResp(
+                    200,
+                    json_data={
+                        "results": [
+                            {"title": "Beautiful Spring Garden Tulips", "url": "https://flowers.example.com/pink-tulips.jpg"},
+                            {"title": "Tractor Spring Loaded Cultivator Implement", "url": "https://agri.example.com/tractor-spring-cultivator.jpg"},
+                        ]
+                    },
                 )
-                return FakeResp(200, text=html_body)
             return FakeResp(
                 200,
                 json_data={
@@ -381,14 +389,18 @@ def test_implement_standalone_vs_with_vehicle_modes(monkeypatch: pytest.MonkeyPa
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-        async def get(self, url: str, params=None):
-            if "bing.com" in url:
-                html_body = (
-                    '<a m="{&quot;murl&quot;:&quot;https://5.imimg.com/data5/duck-foot-5-tyne-white.jpg&quot;,&quot;t&quot;:&quot;5 Tyne Rigid Duck Foot Cultivator White Background Product&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://farm.example.com/john-deere-ploughing.jpg&quot;,&quot;t&quot;:&quot;John Deere tractor pulling reversible plough in field&quot;}"></a>'
-                    '<a m="{&quot;murl&quot;:&quot;https://farm.example.com/tractor-cultivator-field.jpg&quot;,&quot;t&quot;:&quot;Tractor pulling 5 tyne cultivator working in field&quot;}"></a>'
+        async def get(self, url: str, params=None, headers=None):
+            if "api.openverse.org" in url:
+                return FakeResp(
+                    200,
+                    json_data={
+                        "results": [
+                            {"title": "5 Tyne Rigid Duck Foot Cultivator White Background Product", "url": "https://5.imimg.com/data5/duck-foot-5-tyne-white.jpg"},
+                            {"title": "John Deere tractor pulling reversible plough in field", "url": "https://farm.example.com/john-deere-ploughing.jpg"},
+                            {"title": "Tractor pulling 5 tyne cultivator working in field", "url": "https://farm.example.com/tractor-cultivator-field.jpg"},
+                        ]
+                    },
                 )
-                return FakeResp(200, text=html_body)
             return FakeResp(200, json_data={"query": {"pages": {}}})
 
     monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
@@ -417,7 +429,7 @@ def test_implement_standalone_vs_with_vehicle_modes(monkeypatch: pytest.MonkeyPa
     assert "https://farm.example.com/tractor-cultivator-field.jpg" == in_field[0]
 
 
-def test_sv_gear_drive_rotavator_preserves_brand_subtype_and_duckduckgo_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sv_gear_drive_rotavator_uses_serper_when_configured_and_openverse_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     queries = build_catalog_image_queries(
         asset_kind="implement",
         implement_category="Rotavator",
@@ -427,7 +439,11 @@ def test_sv_gear_drive_rotavator_preserves_brand_subtype_and_duckduckgo_fallback
     )
     joined_q = " | ".join(queries).lower()
     assert "sv gear drive rotavator" in joined_q
-    assert is_clean_catalog_image_url("https://tse2.mm.bing.net/th?id=OIP.test123&pid=Api")
+    assert is_clean_catalog_image_url("https://thumb.wikimedia.org/wikipedia/commons/thumb/a/b/Swaraj.jpg/960px-Swaraj.jpg")
+    assert is_clean_catalog_image_url("https://live.staticflickr.com/571/21599205722_381af1fcda_b.jpg")
+    assert is_clean_catalog_image_url("https://5.imimg.com/data5/sv-green-gear-drive-rotavator.png")
+
+    monkeypatch.setenv("SERPER_API_KEY", "test-serper-key")
 
     class FakeResp:
         def __init__(self, status_code: int, text: str = "", json_data: dict | None = None):
@@ -448,32 +464,38 @@ def test_sv_gear_drive_rotavator_preserves_brand_subtype_and_duckduckgo_fallback
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
+        async def post(self, url: str, headers=None, json=None):
+            if "google.serper.dev/images" in url:
+                return FakeResp(
+                    200,
+                    json_data={
+                        "images": [
+                            {
+                                "title": "Green and white SV Gear Drive Rotavator Product",
+                                "imageUrl": "https://5.imimg.com/data5/sv-green-gear-drive-rotavator.png",
+                                "source": "IndiaMART",
+                            },
+                            {
+                                "title": "Rose Flowers",
+                                "imageUrl": "https://flowers.example.com/rose.jpg",
+                                "source": "Garden",
+                            },
+                        ]
+                    },
+                )
+            return FakeResp(404)
+
         async def get(self, url: str, params=None, headers=None):
-            # Simulate Bing blocked (503) — DuckDuckGo MUST rescue the exact SV Gear Drive Rotavator photo!
-            if "bing.com" in url:
-                return FakeResp(503, text="")
-            if url == "https://duckduckgo.com/":
-                return FakeResp(200, text='var vqd="4-1234567890";')
-            if "duckduckgo.com/i.js" in url:
+            if "api.openverse.org" in url:
                 return FakeResp(
                     200,
                     json_data={
                         "results": [
                             {
-                                "title": "Generic Agricultural Rotavator Machine",
-                                "image": "https://generic.example.com/rotavator.jpg",
-                                "url": "https://generic.example.com/r",
-                            },
-                            {
-                                "title": "Green and white SV Gear Drive Rotavator Product",
-                                "image": "https://5.imimg.com/data5/sv-green-gear-drive-rotavator.png",
-                                "url": "https://www.indiamart.com/sv-rotavator",
-                            },
-                            {
-                                "title": "Spring Tulips Flowers",
-                                "image": "https://flowers.example.com/tulips.jpg",
-                                "url": "https://flowers.example.com",
-                            },
+                                "title": "Shaktiman Hydraulic Side Shift Rotary Tiller",
+                                "url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/Shaktiman_Hydraulic_Side_Shift_Rotary_Tiller.png",
+                                "source": "wikimedia",
+                            }
                         ]
                     },
                 )
@@ -493,7 +515,7 @@ def test_sv_gear_drive_rotavator_preserves_brand_subtype_and_duckduckgo_fallback
     )
     assert urls
     assert urls[0] == "https://5.imimg.com/data5/sv-green-gear-drive-rotavator.png"
-    assert not any("tulips" in u for u in urls)
+    assert not any("rose" in u for u in urls)
 
 
 def test_without_vehicle_falls_back_to_wikimedia_when_search_engines_down(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -552,3 +574,171 @@ def test_without_vehicle_falls_back_to_wikimedia_when_search_engines_down(monkey
         )
     )
     assert urls == ["https://upload.wikimedia.org/wikipedia/commons/thumb/a/b/Rotavator.jpg/640px-Rotavator.jpg"]
+
+
+def test_wikimedia_retries_cirrus_busy_uses_category_and_filters_politicians(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import internet_image_search as mod
+
+    mod._SEARCH_CACHE.clear()
+    mod._OPENVERSE_COOLDOWN_UNTIL = 0.0
+    wm_search_calls = 0
+
+    class FakeResp:
+        def __init__(self, status_code: int, json_data: dict | None = None):
+            self.status_code = status_code
+            self._json_data = json_data or {}
+
+        def json(self):
+            return self._json_data
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url: str, params=None, headers=None):
+            nonlocal wm_search_calls
+            params = params or {}
+            if "commons.wikimedia.org" in url and params.get("generator") == "search":
+                wm_search_calls += 1
+                if wm_search_calls == 1:
+                    return FakeResp(200, {"error": {"code": "cirrussearch-too-busy-error", "info": "Busy"}})
+                return FakeResp(
+                    200,
+                    {
+                        "query": {
+                            "pages": {
+                                "1": {
+                                    "title": "File:Minister Sushma Swaraj in NYC.jpg",
+                                    "imageinfo": [{"mime": "image/jpeg", "width": 1000, "height": 800, "thumburl": "https://upload.wikimedia.org/wikipedia/commons/1/11/Sushma.jpg"}],
+                                },
+                                "2": {
+                                    "title": "File:Swaraj 735 FE.jpg",
+                                    "imageinfo": [{"mime": "image/jpeg", "width": 960, "height": 720, "thumburl": "https://upload.wikimedia.org/wikipedia/commons/2/22/Swaraj_735_FE.jpg"}],
+                                },
+                            }
+                        }
+                    },
+                )
+            if "commons.wikimedia.org" in url and params.get("generator") == "categorymembers":
+                assert params.get("gcmtitle") == "Category:Swaraj tractors"
+                return FakeResp(
+                    200,
+                    {
+                        "query": {
+                            "pages": {
+                                "3": {
+                                    "title": "File:Swaraj-855-FE1669626848.png",
+                                    "imageinfo": [{"mime": "image/png", "width": 800, "height": 600, "thumburl": "https://upload.wikimedia.org/wikipedia/commons/3/33/Swaraj-855-FE.png"}],
+                                },
+                                "4": {
+                                    "title": "File:Bus stand construction.jpg",
+                                    "imageinfo": [{"mime": "image/jpeg", "width": 800, "height": 600, "thumburl": "https://upload.wikimedia.org/wikipedia/commons/4/44/Bus.jpg"}],
+                                },
+                            }
+                        }
+                    },
+                )
+            return FakeResp(429, {})
+
+    monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
+
+    urls = asyncio.run(
+        search_catalog_images(
+            asset_kind="vehicle",
+            brand_name="Swaraj",
+            model_name="855 FE",
+            vehicle_type_name="Tractor",
+            limit=4,
+        )
+    )
+    assert wm_search_calls >= 2
+    assert urls[0] == "https://upload.wikimedia.org/wikipedia/commons/3/33/Swaraj-855-FE.png"
+    assert "https://upload.wikimedia.org/wikipedia/commons/2/22/Swaraj_735_FE.jpg" in urls
+    assert not any("Sushma" in u for u in urls)
+    assert not any("Bus" in u for u in urls)
+
+
+def test_historical_year_filtered_without_blocking_flickr_ids() -> None:
+    from app.services.internet_image_search import _score_candidate
+
+    anchors = ["rotavator", "rotary tiller", "tiller"]
+    assert _score_candidate("File:1946 Fowler-Howard 24 hp rotavator crawler.jpg", anchors, "implement", "without_vehicle", "") == 0
+    assert _score_candidate("Rotary tiller compact https://live.staticflickr.com/4921954812/photo.jpg", anchors, "implement", "without_vehicle", "") > 0
+
+
+def test_signed_wikimedia_proxy_wraps_validates_signature_and_blocks_ssrf(monkeypatch: pytest.MonkeyPatch) -> None:
+    from urllib.parse import parse_qs, urlparse
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    from app.services import internet_image_search as mod
+
+    settings = Settings(
+        _env_file=None,
+        TRAMSAI_INTERNAL_KEY="proxy-test-secret",
+        TRAMSAI_PUBLIC_BASE_URL="https://tramsai.example.com",
+        ALLOW_MOCK_LLM_FOR_TESTS=True,
+    )
+    app = create_app(settings_override=settings)
+    client = TestClient(app)
+
+    wm_url = "https://upload.wikimedia.org/wikipedia/commons/4/44/Swaraj-855-FE1669626848.png"
+    wrapped = mod.maybe_wrap_catalog_image_url(wm_url)
+    assert wrapped.startswith("https://tramsai.example.com/api/v1/catalog-image?url=")
+    # Non-Wikimedia CDN URLs are left untouched
+    flickr_url = "https://live.staticflickr.com/4921954812/photo.jpg"
+    assert mod.maybe_wrap_catalog_image_url(flickr_url) == flickr_url
+
+    qs = parse_qs(urlparse(wrapped).query)
+    sig = qs["sig"][0]
+
+    # Bad signature -> 403
+    bad_sig = client.get("/api/v1/catalog-image", params={"url": wm_url, "sig": "deadbeef"})
+    assert bad_sig.status_code == 403
+
+    # Signed non-Wikimedia / internal host -> 400
+    evil_url = "https://127.0.0.1/secret.png"
+    evil_sig = mod._sign_proxy_target(evil_url)
+    bad_host = client.get("/api/v1/catalog-image", params={"url": evil_url, "sig": evil_sig})
+    assert bad_host.status_code == 400
+
+    # Valid signed Wikimedia request streams image bytes with cross-origin headers
+    fake_png = b"\x89PNG\r\n\x1a\nfake-bytes"
+
+    class FakeResp:
+        status_code = 200
+        headers = {"content-type": "image/png"}
+        content = fake_png
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url: str):
+            assert url == wm_url
+            return FakeResp()
+
+    mod._PROXY_BYTE_CACHE.clear()
+    mod._PROXY_CACHE_BYTES = 0
+    monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
+
+    ok_resp = client.get("/api/v1/catalog-image", params={"url": wm_url, "sig": sig})
+    assert ok_resp.status_code == 200
+    assert ok_resp.content == fake_png
+    assert ok_resp.headers["content-type"] == "image/png"
+    assert ok_resp.headers["access-control-allow-origin"] == "*"
+    assert ok_resp.headers["cross-origin-resource-policy"] == "cross-origin"
+
+    # Reset proxy base URL so other tests stay isolated
+    mod.configure_catalog_image_proxy("", "")

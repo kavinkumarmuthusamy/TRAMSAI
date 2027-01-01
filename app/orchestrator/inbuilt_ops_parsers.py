@@ -40,6 +40,21 @@ _MAINT_PROMPT = (
 )
 
 
+def _extract_dates_iso_or_dmy(text: str) -> tuple[list[str], str]:
+    """Extracts YYYY-MM-DD and Indian DD/MM/YYYY or DD-MM-YYYY dates normalized to ISO."""
+    found: list[str] = []
+    cleaned = text or ""
+    for m in re.finditer(r"\b(20\d{2}-\d{2}-\d{2})\b", cleaned):
+        found.append(m.group(1))
+    cleaned = re.sub(r"\b20\d{2}-\d{2}-\d{2}\b", " ", cleaned)
+    for m in re.finditer(r"\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b", cleaned):
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            found.append(f"{y:04d}-{mo:02d}-{d:02d}")
+    cleaned = re.sub(r"\b\d{1,2}[/-]\d{1,2}[/-]20\d{2}\b", " ", cleaned)
+    return found, cleaned
+
+
 def try_job_update(
     req: AiChatTurnRequest,
     lang: LanguageAnalysis,
@@ -49,6 +64,7 @@ def try_job_update(
     permitted: set[str],
     started: float,
     tool_resp_fn,
+    ctx_job_key: str | None = None,
 ) -> AiChatTurnResponse | None:
     if "update_job" not in permitted:
         return None
@@ -57,24 +73,25 @@ def try_job_update(
 
     text = req.message or ""
     job_key_m = re.search(r"\b(JOB-\d+)\b", text, re.IGNORECASE)
-    has_upd_verb = bool(words & {"update", "edit", "change", "maathu", "maathunga", "extend"})
+    resolved_job_key = job_key_m.group(1).upper() if job_key_m else ctx_job_key
+    has_upd_verb = bool(words & {"update", "edit", "change", "maathu", "maathunga", "extend", "mark"})
     has_read_cue = "?" in text or bool(words & {"detail", "details", "info", "list", "show", "view", "status", "check", "evlo", "how", "what", "give", "history"})
     if has_read_cue and not has_upd_verb:
         return None
     has_multi_kw = bool(words & {"day", "days", "naal", "completed", "cancelled", "location", "end", "hours", "reading"})
-    if not ((has_upd_verb and ("job" in words or "jobs" in words or job_key_m)) or (job_key_m and has_multi_kw)):
+    if not ((has_upd_verb and ("job" in words or "jobs" in words or resolved_job_key)) or (resolved_job_key and has_multi_kw)):
         return None
 
     args: dict[str, object] = {}
-    if job_key_m:
-        args["jobKey"] = job_key_m.group(1).upper()
+    if resolved_job_key:
+        args["jobKey"] = resolved_job_key
 
     without_job = re.sub(r"\bJOB-\d+\b", " ", text, flags=re.IGNORECASE)
     without_veh = re.sub(re.escape(veh_plate), " ", without_job, flags=re.IGNORECASE) if veh_plate else without_job
-    if veh_plate:
+    if veh_plate and not re.search(r"\b(?:this|that|same|indha|andha)\b", text.lower()):
         args["vehicleNumber"] = veh_plate
 
-    iso_dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", without_veh)
+    iso_dates, without_veh = _extract_dates_iso_or_dmy(without_veh)
     if len(iso_dates) >= 2:
         args["jobStartDate"] = iso_dates[0]
         args["jobEndDate"] = iso_dates[1]
@@ -181,8 +198,7 @@ def try_job_entry(
 
     eff_veh = veh_plate or _extract_vehicle_plate(effective_text)
     without_veh = re.sub(re.escape(eff_veh), " ", effective_text, flags=re.IGNORECASE) if eff_veh else effective_text
-    iso_dates = re.findall(r"\b(\d{4}-\d{2}-\d{2})\b", without_veh)
-    without_dates = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", without_veh)
+    iso_dates, without_dates = _extract_dates_iso_or_dmy(without_veh)
 
     day_span_m = re.search(r"\b(\d{1,2})\s*(?:days?|naal)\b", without_dates, re.IGNORECASE)
     qty_m = re.search(

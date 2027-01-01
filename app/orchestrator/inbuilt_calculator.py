@@ -1,4 +1,6 @@
+import ast
 from datetime import date
+import operator
 import re
 import time
 
@@ -74,6 +76,118 @@ def _calc_tool(
 
 def _inr(val: float) -> str:
     return f"₹{val:,.2f}"
+
+
+_SAFE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+
+
+def _safe_eval_expr(node: ast.AST) -> float:
+    if isinstance(node, ast.Expression):
+        return _safe_eval_expr(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        val = _safe_eval_expr(node.operand)
+        return val if isinstance(node.op, ast.UAdd) else -val
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
+        left = _safe_eval_expr(node.left)
+        right = _safe_eval_expr(node.right)
+        if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
+            raise ZeroDivisionError("division by zero")
+        return float(_SAFE_BINOPS[type(node.op)](left, right))
+    raise ValueError("unsupported expression")
+
+
+def _try_formula_gst_units_or_math(raw_text: str, low: str) -> str | None:
+    # 1. GST calculator: "5000 + 18% gst", "18% gst on 5000", "gst inclusive 5900 18%"
+    if "gst" in low:
+        pct_m = re.search(r"(\d+(?:\.\d+)?)\s*%", low)
+        if pct_m:
+            rate = float(pct_m.group(1))
+            no_pct = low[:pct_m.start()] + " " + low[pct_m.end():]
+            amt_matches = [float(x.replace(",", "")) for x in re.findall(r"\b(\d+(?:,\d{3})*(?:\.\d+)?)\b", no_pct)]
+            if amt_matches and 0 < rate <= 50:
+                amt = amt_matches[0]
+                is_incl = any(k in low for k in ("inclusive", "incl", "exclude", "reverse", "included", "remove gst"))
+                if is_incl:
+                    base = round(amt / (1.0 + rate / 100.0), 2)
+                    gst = round(amt - base, 2)
+                    return (
+                        "**GST Reverse Calculation (Inclusive):**\n"
+                        f"- **Total (Incl. {rate:g}% GST):** {_inr(amt)}\n"
+                        f"- **Base Amount:** **{_inr(base)}** | **GST ({rate:g}%):** {_inr(gst)} *(CGST {_inr(gst / 2)} + SGST {_inr(gst / 2)})*"
+                    )
+                gst = round(amt * rate / 100.0, 2)
+                total = round(amt + gst, 2)
+                return (
+                    "**GST Calculation:**\n"
+                    f"- **Base Amount:** {_inr(amt)} | **GST ({rate:g}%):** **{_inr(gst)}** *(CGST {_inr(gst / 2)} + SGST {_inr(gst / 2)})*\n"
+                    f"- **Total (Incl. GST):** **{_inr(total)}**"
+                )
+
+    # 2. Trip fuel estimator: "fuel needed for 300 km at 6 kmpl", "diesel cost for 250 km at 5 kmpl rate 95"
+    kmpl_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:kmpl|km/l|km\s*per\s*l(?:itre|iter)?)\b", low)
+    dist_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:kms?|kilometers?|kilometres?)\b", low)
+    if kmpl_m and dist_m:
+        kmpl = float(kmpl_m.group(1))
+        km = float(dist_m.group(1))
+        if kmpl > 0 and km > 0:
+            liters = round(km / kmpl, 2)
+            rate_m = re.search(r"(?:rate|price|rs\.?|₹|at)\s*(\d+(?:\.\d+)?)\s*(?:per\s*l|/l)?$", low)
+            cost_line = ""
+            if rate_m and float(rate_m.group(1)) != kmpl and float(rate_m.group(1)) != km:
+                fuel_cost = round(liters * float(rate_m.group(1)), 2)
+                cost_line = f"\n- **Estimated Fuel Cost (@ {_inr(float(rate_m.group(1)))}/L):** **{_inr(fuel_cost)}**"
+            return (
+                "**Trip Fuel Estimate:**\n"
+                f"- **Formula:** `{km:g} km ÷ {kmpl:g} kmpl` = **{liters:g} litres**{cost_line}"
+            )
+
+    # 3. Fleet & Agri unit conversions (Tamil Nadu cent/acre included)
+    conv_m = re.search(
+        r"(\d+(?:\.\d+)?)\s*(acres?|cents?|hectares?|ha|hours?|hrs?|hr|minutes?|mins?|min|kms?|kilometers?|miles?|tons?|tonnes?|quintals?|kgs?|kilograms?)\s+(?:to|in|into|=)\s+(acres?|cents?|hectares?|ha|sq\s*ft|sqft|hours?|hrs?|hr|minutes?|mins?|min|kms?|kilometers?|miles?|tons?|tonnes?|quintals?|kgs?|kilograms?)\b",
+        low,
+    )
+    if conv_m:
+        val = float(conv_m.group(1))
+        src = re.sub(r"\s+", "", conv_m.group(2))
+        dst = re.sub(r"\s+", "", conv_m.group(3))
+        area_sqft = {"acre": 43560.0, "acres": 43560.0, "cent": 435.6, "cents": 435.6, "hectare": 107639.104, "hectares": 107639.104, "ha": 107639.104, "sqft": 1.0}
+        time_min = {"hour": 60.0, "hours": 60.0, "hr": 60.0, "hrs": 60.0, "minute": 1.0, "minutes": 1.0, "min": 1.0, "mins": 1.0}
+        dist_km = {"km": 1.0, "kms": 1.0, "kilometer": 1.0, "kilometers": 1.0, "mile": 1.60934, "miles": 1.60934}
+        wt_kg = {"ton": 1000.0, "tons": 1000.0, "tonne": 1000.0, "tonnes": 1000.0, "quintal": 100.0, "quintals": 100.0, "kg": 1.0, "kgs": 1.0, "kilogram": 1.0, "kilograms": 1.0}
+        for table, label in ((area_sqft, "Area"), (time_min, "Time"), (dist_km, "Distance"), (wt_kg, "Weight")):
+            if src in table and dst in table:
+                out = val * table[src] / table[dst]
+                return f"**{label} Conversion:** `{val:g} {conv_m.group(2)}` = **{out:,.2f} {conv_m.group(3)}**"
+
+    # 4. Safe pure arithmetic evaluator (e.g. "1200 * 4 + 350", "(5000 - 1200) / 4")
+    expr_candidate = re.sub(r"\b(?:calculate|calc|compute|what\s+is|equals?|=|\?)\b", " ", raw_text or "", flags=re.IGNORECASE).strip()
+    expr_candidate = expr_candidate.replace(",", "").replace("×", "*").replace("÷", "/")
+    if (
+        len(expr_candidate) <= 64
+        and re.fullmatch(r"[\d\s+\-*/%().]+", expr_candidate)
+        and re.search(r"[+\-*/%]", expr_candidate)
+        and re.search(r"\d", expr_candidate)
+        and not re.fullmatch(r"20\d{2}-\d{1,2}-\d{1,2}", expr_candidate)
+        and not re.fullmatch(r"\d{1,2}[-/]\d{1,2}[-/]20\d{2}", expr_candidate)
+    ):
+        try:
+            tree = ast.parse(expr_candidate, mode="eval")
+            res = _safe_eval_expr(tree)
+            fmt = f"{int(res):,}" if res.is_integer() else f"{res:,.2f}"
+            return f"**Calculation:** `{expr_candidate}` = **{fmt}**"
+        except (SyntaxError, ValueError, ZeroDivisionError):
+            return None
+
+    return None
 
 
 def _try_formula_salary(low: str) -> str | None:
@@ -241,6 +355,13 @@ def try_resolve_calculation_query(
     """Zero-token handler for TRAMS Maintenance, Expense, Salary, and Profit formula/DB calculations."""
     text = req.message or ""
     low = text.lower()
+
+    # 0. Instant zero-token GST, trip fuel estimator, unit conversions & safe arithmetic (works even without calc keywords)
+    if not veh_plate and not (words & _MUTATION_WORDS):
+        quick_ans = _try_formula_gst_units_or_math(text, low)
+        if quick_ans:
+            return _calc_reply(quick_ans, lang, citations, started)
+
     has_calc = bool(words & _CALC_TRIGGERS)
     has_maint_due = bool(words & {"due", "overdue", "interval"} and words & {"maintenance", "maintance", "service"})
     has_proration = bool(words & {"prorate", "proration"})

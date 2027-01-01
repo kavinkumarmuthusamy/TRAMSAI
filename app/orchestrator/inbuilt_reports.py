@@ -27,16 +27,35 @@ _MONTH_MAP = {
 _VEHICLE_TYPES = (
     ("Backhoe Loader", ("backhoe", "jcb")),
     ("Tractor", ("tractor",)),
+    ("Mini Truck", ("mini truck", "dost", "ace")),
+    ("Pickup", ("pickup", "bolero")),
     ("Lorry", ("lorry",)),
     ("Truck", ("truck", "tipper")),
     ("Harvester", ("harvester",)),
     ("Trailer", ("trailer",)),
+    ("Excavator", ("excavator", "hitachi", "poclain")),
+    ("Crane", ("crane",)),
+    ("Forklift", ("forklift",)),
+    ("Generator", ("generator", "genset")),
+    ("Bus", ("bus",)),
+    ("Van", ("van",)),
+    ("SUV", ("suv",)),
     ("Car", ("car",)),
 )
 
-_BRANDS = ("Mahindra", "Swaraj", "Ashok Leyland", "John Deere", "Kubota", "Tata", "Eicher", "Maruti")
-_FUELS = ("Diesel", "Petrol", "CNG", "LPG", "Electric")
-_IMP_CATS = ("kalappai", "Rotator", "Rotavator", "Cultivator", "Plough", "Leveler")
+_BRANDS = (
+    "Ashok Leyland", "Massey Ferguson", "John Deere", "New Holland", "Indo Farm",
+    "BharatBenz", "Mahindra", "Swaraj", "Sonalika", "Farmtrac", "Powertrac",
+    "Kubota", "Escorts", "Eicher", "Maruti", "Suzuki", "Hyundai", "Toyota",
+    "Tata", "TAFE", "VST", "Captain", "Solis", "Preet", "Kartar", "JCB",
+    "Hitachi", "Komatsu", "Sany", "Volvo", "Hyva", "Force", "Bajaj",
+)
+_FUELS = ("Diesel", "Petrol", "CNG", "LPG", "Electric", "Hybrid")
+_IMP_CATS = (
+    "Spring Cultivator", "Disc Plough", "Disc Harrow", "Seed Drill",
+    "kalappai", "Rotator", "Rotavator", "Cultivator", "Plough",
+    "Leveler", "Sprayer", "Trailer", "Loader",
+)
 _PAY_MODES = ("UPI", "Cash", "Bank Transfer", "Bank", "Card", "Cheque", "NEFT", "RTGS")
 
 
@@ -89,15 +108,16 @@ def try_resolve_unified_report_query(
     date_args: dict[str, str],
     permitted: set[str],
     started: float,
+    corrected_msg: str | None = None,
 ) -> AiChatTurnResponse | None:
     """Zero-token router for cross-table joined queries & filtered reports across all TRAMS tables."""
     if "query_unified_report" not in permitted:
         return None
-    if words & _WRITE_WORDS:
-        return None
-
-    text = req.message or ""
+    text = corrected_msg or req.message or ""
     low = text.lower()
+    effective_write_words = _WRITE_WORDS - ({"new"} if "new holland" in low else set())
+    if words & effective_write_words:
+        return None
 
     has_joined_cue = bool(
         words & {"join", "joined", "combined", "comprehensive", "unified", "cross", "wise"}
@@ -129,9 +149,15 @@ def try_resolve_unified_report_query(
             args["fuelTypeName"] = fuel
             break
 
-    m_imp_code = re.search(r"\b((?:5KA|IMP|ROT)[- ]?\d{2,5}|5\s*kalappai|spring\s*kalappai|small\s*rotator|banana\s*rotator)\b", text, flags=re.IGNORECASE)
+    m_imp_code = re.search(
+        r"\b((?:[0-9]?[A-Z]{2,4}|IMP|ROT)[- ]?\d{2,5}|\d+\s*kalappai|spring\s*kalappai|[a-z]+\s+rotator|[a-z]+\s+rotavator)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
     if m_imp_code:
-        args["implementName"] = re.sub(r"\s+", " ", m_imp_code.group(1)).strip()
+        cand_imp = re.sub(r"\s+", " ", m_imp_code.group(1)).strip()
+        if not re.match(r"^(?:JOB|RS|INR|KM|HR|FY)\b", cand_imp, re.IGNORECASE) and cand_imp.lower() not in {"list rotator", "show rotator", "all rotator", "my rotator", "for rotator", "the rotator", "this rotator"}:
+            args["implementName"] = cand_imp
 
     for cat in _IMP_CATS:
         if cat.lower() in words and "implementName" not in args:

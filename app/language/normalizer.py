@@ -182,6 +182,34 @@ _TANGLISH_LEXICON: dict[str, str] = {
     "vidumurai": "holiday",
     "chassis": "vin chassis",
     "pin": "pincode",
+    "vanakkam": "hello help",
+    "namaste": "hello help",
+    "mudiyuma": "can you",
+    "yaarukku": "for whom",
+    "kudukkanum": "need to pay balance",
+    "tharanum": "need to pay balance",
+    "vaanganum": "need to collect balance",
+    "varanum": "pending balance",
+    "aagum": "will cost",
+    "aachu": "total happened",
+    "pottuten": "added",
+    "kuduthuten": "paid",
+    "eduthuten": "withdrew",
+    "baki": "unpaid balance",
+    "baaki": "unpaid balance",
+    "udhar": "unpaid balance",
+    "kamai": "revenue income",
+    "munafa": "profit",
+    "nuksan": "loss",
+    "bhada": "rental job",
+    "kiraya": "rental job",
+    "marammat": "maintenance",
+    "hisab": "calculate summary",
+    "tanki": "fuel tank",
+    "paisa": "payment money",
+    "mila": "received",
+    "mausum": "weather forecast",
+    "kanakku": "calculate summary",
 }
 
 _TAMIL_HINTS: dict[str, str] = {
@@ -229,6 +257,10 @@ _TAMIL_HINTS: dict[str, str] = {
     "பின்கோடு": "pincode",
     "மைலேஜ்": "mileage",
     "விடுமுறை": "holiday",
+    "லாபம்": "profit",
+    "நஷ்டம்": "loss",
+    "கணக்கு": "calculate summary",
+    "வணக்கம்": "hello help",
 }
 
 _HINDI_HINTS: dict[str, str] = {
@@ -262,6 +294,12 @@ _HINDI_HINTS: dict[str, str] = {
     "दूरी": "distance route",
     "पिनकोड": "pincode",
     "छुट्टी": "holiday",
+    "मुनाफा": "profit",
+    "नुकसान": "loss",
+    "बाकी": "unpaid balance",
+    "बकाया": "unpaid balance",
+    "हिसाब": "calculate summary",
+    "नमस्ते": "hello help",
 }
 
 _INDIAN_CURRENCY_COMMA_RE = re.compile(r"(\d),(\d)")

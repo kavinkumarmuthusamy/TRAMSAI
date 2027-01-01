@@ -266,6 +266,7 @@ def try_resolve_rate_card_entry(
     words: set[str],
     permitted: set[str],
     started: float,
+    ctx_veh_plate: str | None = None,
 ) -> AiChatTurnResponse | None:
     if "create_rate_card" not in permitted:
         return None
@@ -332,6 +333,9 @@ def try_resolve_rate_card_entry(
 
     if waiting_val is not None:
         args["waitingChargePerHour"] = waiting_val
+    if ctx_veh_plate and not any(k in args for k in ("vehicleNumber", "vehicleTypeName", "implementCategory", "implementName")):
+        args["vehicleNumber"] = ctx_veh_plate
+        args.pop("targetQuery", None)
 
     has_target = any(k in args for k in ("targetQuery", "vehicleNumber", "vehicleTypeName", "implementCategory", "implementName"))
     if has_target and rate_lines:

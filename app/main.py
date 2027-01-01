@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 
 from app.config import Settings, get_settings
 from app.ocr.meter_extractor import extract_meter_or_document
@@ -32,6 +32,10 @@ from app.schemas import (
 from app.security import verify_internal_service_token
 from app.services.asset_enricher import enrich_asset_specs
 from app.services.excel_parser import analyze_excel_upload
+from app.services.internet_image_search import (
+    configure_catalog_image_proxy,
+    fetch_proxied_catalog_image,
+)
 from app.services.open_data_apis import (
     convert_currency_open_api,
     decode_vin_open_api,
@@ -50,6 +54,7 @@ def create_app(
     extra_providers: dict[str, AiProviderInterface] | None = None,
 ) -> FastAPI:
     settings = settings_override or get_settings()
+    configure_catalog_image_proxy(settings.resolved_public_base_url(), settings.tramsai_internal_key)
     rag_store = ApprovedRagStore(settings.resolved_docs_path())
     registry = ProviderRegistry(settings, extra_providers=extra_providers)
 
@@ -136,6 +141,21 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         except ProviderInvocationError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    @app.get("/api/v1/catalog-image")
+    async def catalog_image_proxy(url: str, sig: str) -> Response:
+        code, media_type, body = await fetch_proxied_catalog_image(url, sig)
+        if code != 200:
+            raise HTTPException(status_code=code, detail=body.decode("utf-8", errors="ignore"))
+        return Response(
+            content=body,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "Cross-Origin-Resource-Policy": "cross-origin",
+                "Access-Control-Allow-Origin": "*",
+            },
+        )
 
     @app.get("/api/v1/providers", response_model=list[AiProviderStatusItem], dependencies=[Depends(_require_internal_auth)])
     async def list_providers() -> list[AiProviderStatusItem]:

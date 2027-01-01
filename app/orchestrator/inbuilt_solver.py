@@ -61,6 +61,28 @@ _KNOWN_BRAND_TOKENS: dict[str, str] = {
     "ferguson": "Massey Ferguson",
     "tafe": "TAFE",
     "yanmar": "Yanmar",
+    "holland": "New Holland",
+    "vst": "VST",
+    "captain": "Captain",
+    "solis": "Solis",
+    "indofarm": "Indo Farm",
+    "preet": "Preet",
+    "kartar": "Kartar",
+    "jcb": "JCB",
+    "hitachi": "Hitachi",
+    "komatsu": "Komatsu",
+    "sany": "Sany",
+    "volvo": "Volvo",
+    "case": "Case",
+    "hyva": "Hyva",
+    "shaktiman": "Shaktiman",
+    "fieldking": "Fieldking",
+    "maschio": "Maschio",
+    "lemken": "Lemken",
+    "landforce": "Landforce",
+    "dasmesh": "Dasmesh",
+    "bajaj": "Bajaj",
+    "force": "Force",
 }
 
 _GENERIC_VEH_TYPES = {"tractor", "tractors", "lorry", "truck", "tipper", "jcb", "backhoe", "harvester", "trailer"}
@@ -83,14 +105,49 @@ def _word_set(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9_]+", (text or "").lower()))
 
 
+def _last_day_of_month(year: int, month: int) -> int:
+    if month == 2:
+        is_leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+        return 29 if is_leap else 28
+    return 30 if month in {4, 6, 9, 11} else 31
+
+
+def _indian_fy_quarter_bounds(year: int, q: int) -> dict[str, str]:
+    """Indian Financial Year quarters: Q1=Apr-Jun, Q2=Jul-Sep, Q3=Oct-Dec, Q4=Jan-Mar."""
+    if q == 1:
+        return {"fromDate": f"{year}-04-01", "toDate": f"{year}-06-30"}
+    if q == 2:
+        return {"fromDate": f"{year}-07-01", "toDate": f"{year}-09-30"}
+    if q == 3:
+        return {"fromDate": f"{year}-10-01", "toDate": f"{year}-12-31"}
+    return {"fromDate": f"{year}-01-01", "toDate": f"{year}-03-31"}
+
+
 def _resolve_date_range(lang: LanguageAnalysis, reference_date: str, words: set[str], raw_text: str = "") -> dict[str, str]:
-    iso_dates = re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", raw_text or "")
+    raw = raw_text or ""
+    low = raw.lower()
+
+    # 1. Explicit ISO dates (YYYY-MM-DD)
+    iso_dates = re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", raw)
     if len(iso_dates) >= 2:
         d1, d2 = sorted(iso_dates[:2])
         return {"fromDate": d1, "toDate": d2}
     if len(iso_dates) == 1:
         return {"fromDate": iso_dates[0], "toDate": iso_dates[0]}
 
+    # 2. Indian DD/MM/YYYY or DD-MM-YYYY dates
+    dmy_found: list[str] = []
+    for m in re.finditer(r"\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b", raw):
+        d_i, m_i, y_i = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= m_i <= 12 and 1 <= d_i <= _last_day_of_month(y_i, m_i):
+            dmy_found.append(f"{y_i:04d}-{m_i:02d}-{d_i:02d}")
+    if len(dmy_found) >= 2:
+        d1, d2 = sorted(dmy_found[:2])
+        return {"fromDate": d1, "toDate": d2}
+    if len(dmy_found) == 1:
+        return {"fromDate": dmy_found[0], "toDate": dmy_found[0]}
+
+    # 3. Relative single-day tokens from language normalizer
     rel = {
         entry.split("=", 1)[0].strip().lower(): entry.split("=", 1)[1].strip()
         for entry in lang.resolved_dates
@@ -105,14 +162,68 @@ def _resolve_date_range(lang: LanguageAnalysis, reference_date: str, words: set[
     except ValueError:
         return {}
 
+    # 4. Rolling ranges: "last 7 days", "past 30 days", "last 3 months"
+    m_days = re.search(r"\b(?:last|past)\s+(\d{1,3})\s*(?:days?|naal)\b", low)
+    if m_days:
+        n_days = max(1, min(366, int(m_days.group(1))))
+        return {"fromDate": (ref - timedelta(days=n_days - 1)).isoformat(), "toDate": ref.isoformat()}
+    m_months = re.search(r"\b(?:last|past)\s+(\d{1,2})\s*(?:months?|maasam|masam)\b", low)
+    if m_months:
+        n_mo = max(1, min(24, int(m_months.group(1))))
+        y, mo = ref.year, ref.month - (n_mo - 1)
+        while mo <= 0:
+            mo += 12
+            y -= 1
+        return {"fromDate": f"{y:04d}-{mo:02d}-01", "toDate": ref.isoformat()}
+
+    # 5. Day + month name pairs: "from 1 dec to 15 dec", "15 dec 2026", "dec 15"
+    month_pat = "|".join(sorted(_MONTH_NAMES.keys(), key=len, reverse=True))
+    dm_pairs: list[str] = []
+    for m in re.finditer(rf"\b(\d{{1,2}})\s+({month_pat})(?:\s+(20\d{{2}}))?\b", low):
+        d_i, m_i, y_i = int(m.group(1)), _MONTH_NAMES[m.group(2)], int(m.group(3)) if m.group(3) else ref.year
+        if 1 <= d_i <= _last_day_of_month(y_i, m_i):
+            dm_pairs.append(f"{y_i:04d}-{m_i:02d}-{d_i:02d}")
+    if not dm_pairs:
+        for m in re.finditer(rf"\b({month_pat})\s+(\d{{1,2}})(?:,?\s*(20\d{{2}}))?\b", low):
+            m_i, d_i, y_i = _MONTH_NAMES[m.group(1)], int(m.group(2)), int(m.group(3)) if m.group(3) else ref.year
+            if 1 <= d_i <= _last_day_of_month(y_i, m_i):
+                dm_pairs.append(f"{y_i:04d}-{m_i:02d}-{d_i:02d}")
+    if len(dm_pairs) >= 2:
+        d1, d2 = sorted(dm_pairs[:2])
+        return {"fromDate": d1, "toDate": d2}
+    if len(dm_pairs) == 1:
+        return {"fromDate": dm_pairs[0], "toDate": dm_pairs[0]}
+
+    # 6. Named whole month: "dec 2026", "november"
     m_num = next((m for k, m in _MONTH_NAMES.items() if k in words), None)
     if m_num is not None:
-        yr_m = re.search(r"\b(20\d{2})\b", raw_text or "")
+        yr_m = re.search(r"\b(20\d{2})\b", raw)
         yr = int(yr_m.group(1)) if yr_m else ref.year
-        last_day = 28 if m_num == 2 and yr % 4 != 0 else (29 if m_num == 2 else (30 if m_num in {4, 6, 9, 11} else 31))
+        last_day = _last_day_of_month(yr, m_num)
         return {"fromDate": f"{yr}-{m_num:02d}-01", "toDate": f"{yr}-{m_num:02d}-{last_day:02d}"}
 
     is_prev = bool(words & {"last", "previous", "prev", "pona", "earlier", "past"})
+
+    # 7. Quarter / Financial Year / Calendar Year / Annual
+    q_m = re.search(r"\bq([1-4])\b", low)
+    if q_m:
+        yr_m = re.search(r"\b(20\d{2})\b", raw)
+        yr = int(yr_m.group(1)) if yr_m else ref.year
+        return _indian_fy_quarter_bounds(yr, int(q_m.group(1)))
+    if "quarter" in words:
+        cur_q = 4 if ref.month <= 3 else ((ref.month - 4) // 3) + 1
+        q_target = (cur_q - 1 if cur_q > 1 else 4) if is_prev else cur_q
+        yr_target = ref.year - 1 if (is_prev and q_target == 3 and cur_q == 4) else (ref.year - 1 if (is_prev and cur_q == 1) else ref.year)
+        return _indian_fy_quarter_bounds(yr_target, q_target)
+    if words & {"fy", "financial"} and "year" in words or "fy" in words:
+        fy_start_yr = ref.year if ref.month >= 4 else ref.year - 1
+        if is_prev:
+            fy_start_yr -= 1
+        return {"fromDate": f"{fy_start_yr}-04-01", "toDate": f"{fy_start_yr + 1}-03-31"}
+    if words & {"year", "annual", "yearly"}:
+        yr = ref.year - 1 if is_prev else ref.year
+        return {"fromDate": f"{yr}-01-01", "toDate": f"{yr}-12-31"}
+
     if words & {"week", "vaaram"}:
         if is_prev:
             return {"fromDate": (ref - timedelta(days=13)).isoformat(), "toDate": (ref - timedelta(days=7)).isoformat()}
@@ -133,13 +244,13 @@ def _resolve_context_vehicle_or_job(req: AiChatTurnRequest, words: set[str], raw
     job_key = job_m.group(1).upper() if job_m else None
 
     has_ref = bool(
-        (words & {"same", "it", "its"})
-        or re.search(r"\b(?:this|that|indha|andha)\s+(?:vehicle|vevhicel|vevicel|vandi|tractor|lorry|job)\b", (raw_text or "").lower())
+        (words & {"same", "it", "its", "above"})
+        or re.search(r"\b(?:this|that|indha|andha|same|above)\s+(?:vehicle|vevhicel|vevicel|vandi|tractor|lorry|truck|jcb|harvester|job)\b", (raw_text or "").lower())
     )
     if not has_ref:
         return veh_plate, job_key
 
-    for msg in reversed(req.history[-4:]):
+    for msg in reversed(req.history[-6:]):
         if veh_plate is None:
             plates = re.findall(
                 r"\b(?!(?:rs|in|to|on|of|at|by|no|pm|am)\b)([A-Z]{2}(?:\s*-?\s*\d{1,2}\s*[A-Z]{1,3}\s*-?\s*\d{1,4}|-?\d{4,6}))\b",
@@ -343,8 +454,6 @@ def try_resolve_inbuilt(
     words = correct_words(_word_set(f"{lang.normalized_english_hint} {corrected_msg} {req.message}"))
     if req.media_context:
         return _try_resolve_attached_media_action(req, lang, citations, words, permitted, started)
-    if words & {"quarter", "annual"}:
-        return None
     veh_plate, ctx_job_key = _resolve_context_vehicle_or_job(req, words, req.message)
     nums = _extract_non_vehicle_numbers(req.message)
     date_args = _resolve_date_range(lang, req.reference_date, words, req.message)
@@ -353,7 +462,8 @@ def try_resolve_inbuilt(
         base_stop = (
             "list|show|view|get|search|find|display|check|give|that|this|the|for|of|in|on|with|"
             "any|details?|info|history|records?|record|status|have|has|is|are|all|please|pls|"
-            "irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|my|our|me|by|from|name|names"
+            "how|many|much|count|total|number|numbers|me|my|our|by|from|name|names|"
+            "irukka|iruku|enna|sollu|sollunga|kaattu|kaattunga|kudu|paaru|ethana"
         )
         all_stop = base_stop + ("|" + "|".join(re.escape(s) for s in extra_stop) if extra_stop else "")
         c = re.sub(rf"\b(?:{all_stop})\b", " ", corrected_msg or req.message or "", flags=re.IGNORECASE)
@@ -362,8 +472,41 @@ def try_resolve_inbuilt(
         res = re.sub(r"\s+", " ", " ".join(kept)).strip()
         return res if len(res) >= 2 else None
 
+    # -1. Zero-token capabilities / help guide & Tanglish/Hindi greetings (keeps hi/hello/thanks/ok returning None)
+    low_trim = (req.message or "").strip().lower().rstrip("!?., ")
+    if low_trim in {
+        "help", "commands", "command", "menu", "capabilities", "features",
+        "what can you do", "what do you do", "epdi use pannanum", "vanakkam", "namaste",
+    }:
+        elapsed = max(1, int((time.perf_counter() - started) * 1000))
+        help_reply = (
+            "**TRAMS AI — Zero-Token Fleet & Farm Assistant**\n"
+            "- **Fleet & Masters:** `list of vehicles`, `Swaraj 855`, `implements`, `brands`, `drivers`, `clients`, `rate cards`\n"
+            "- **Expenses & Income:** `TN56 diesel 2500 upi`, `last 30 days diesel expense`, `expense summary this quarter`\n"
+            "- **Jobs & Payments:** `create job`, `extend this job 2 days`, `who owes me money`, `pending payments`, `record payment 5000 cash`\n"
+            "- **Maintenance & Salary:** `TN56 oil change 14900`, `maintenance due`, `calculate salary`, `monthly 18000 3 daily days at 700`\n"
+            "- **Math, GST & Units:** `1200 * 4 + 300`, `5000 + 18% gst`, `3 acres to cents`, `fuel needed for 300 km at 6 kmpl`\n"
+            "- **Reports & Bulk Import:** `joined report client wise`, `last financial year profit report`, or upload Excel/CSV/Text/PDF via the spreadsheet icon\n"
+            "- **Smart Photo & Open Data:** Upload vehicle/implement/bill/meter photos, or ask weather, pincode, distance & holidays."
+        )
+        return AiChatTurnResponse(
+            status="final_answer",
+            reply=help_reply,
+            detected_language=lang.detected_language,
+            citations=citations,
+            usage=AiUsageMetrics(
+                provider_key="local-inbuilt",
+                model_name="trams-inbuilt-nlp",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                estimated_cost_usd=0.0,
+                latency_ms=elapsed,
+            ),
+        )
+
     # 0. Rate Card creation (4 scopes, multi-line rates, inline numbered answers, or multi-turn) before _WRITE_EXCLUDES
-    rate_card_res = try_resolve_rate_card_entry(req, lang, citations, words, permitted, started)
+    rate_card_res = try_resolve_rate_card_entry(req, lang, citations, words, permitted, started, ctx_veh_plate=veh_plate)
     if rate_card_res is not None:
         return rate_card_res
 
@@ -390,21 +533,27 @@ def try_resolve_inbuilt(
         )
 
     # 2. Deterministic entries for User (Client/Driver/Loader), Salary Config/Payout, Payment, and Expense
-    inbuilt_write_res = try_resolve_inbuilt_writes(req, lang, words, veh_plate, nums, date_args, permitted, started)
+    inbuilt_write_res = try_resolve_inbuilt_writes(
+        req, lang, words, veh_plate, nums, date_args, permitted, started, ctx_job_key=ctx_job_key,
+    )
     if inbuilt_write_res is not None:
         return inbuilt_write_res
 
-    # 2b. Maintenance, Expense, Salary & Profit Calculations (both standalone formulas & live DB tools)
+    # 2b. Maintenance, Expense, Salary, GST, Unit Conversions, Arithmetic & Profit Calculations
     calc_res = try_resolve_calculation_query(req, lang, citations, words, veh_plate, nums, date_args, permitted, started)
     if calc_res is not None:
         return calc_res
 
     # All remaining built-in intents are READ-ONLY queries; abort if write/comparison intent present
-    if words & _WRITE_EXCLUDES:
+    # Allow brand name "New Holland" without treating "new" as a write verb
+    effective_write_excludes = _WRITE_EXCLUDES - ({"new"} if "new holland" in (corrected_msg or "").lower() else set())
+    if words & effective_write_excludes:
         return None
 
     # 3. Cross-table joined report across all TRAMS tables with arbitrary filters & grouping
-    unified_rep = try_resolve_unified_report_query(req, lang, citations, words, veh_plate, date_args, permitted, started)
+    unified_rep = try_resolve_unified_report_query(
+        req, lang, citations, words, veh_plate, date_args, permitted, started, corrected_msg=corrected_msg,
+    )
     if unified_rep is not None:
         return unified_rep
 
@@ -642,7 +791,7 @@ def try_resolve_inbuilt(
     if (words & {"driver", "drivers"}) and not (words & {"salary", "wage", "wages", "bata", "payout", "unsettled", "pending", "role", "user", "users"}):
         drv_q = _clean_lookup_q("driver", "drivers", "license", "licence", "expiring", "expiry", "date", "dates", "phone", "number", "contact")
         if (
-            words & {"list", "show", "search", "find", "view", "get", "give", "detail", "details", "info", "check", "expiring", "expiry", "license", "licence", "all", "phone", "number", "contact"}
+            words & {"list", "show", "search", "find", "view", "get", "give", "detail", "details", "info", "check", "expiring", "expiry", "license", "licence", "all", "phone", "number", "contact", "how", "many", "count", "total", "ethana"}
             or drv_q
         ) and "search_drivers" in permitted:
             return _ok_tool("search_drivers", {"query": drv_q} if drv_q else {}, lang, citations, started)
@@ -668,7 +817,7 @@ def try_resolve_inbuilt(
             veh_plate
             or matched_brand_name
             or veh_q_hint
-            or words & {"list", "show", "search", "find", "view", "get", "give", "status", "km", "hours", "detail", "details", "info", "registered", "all", "current", "check", "available", "what", "my"}
+            or words & {"list", "show", "search", "find", "view", "get", "give", "status", "km", "hours", "detail", "details", "info", "registered", "all", "current", "check", "available", "what", "my", "how", "many", "count", "total", "ethana"}
             or words & {"tractor", "lorry", "truck", "tipper", "jcb", "backhoe"}
         ):
             if veh_plate:
@@ -691,8 +840,18 @@ def try_resolve_inbuilt(
             i_args["query"] = imp_q
         return _ok_tool("search_implements", i_args, lang, citations, started)
 
-    # 6. Job Payments, Client Details, Client Unpaid / Not-Paid Jobs & Rental Jobs lookup
-    if words & {"payment", "payments", "collection", "collections"} and not (words & {"salary", "wage", "bata"}) and "search_job_payments" in permitted:
+    # 6. Outstanding / Who-Owes-Me / Pending Payments, Collected Payments, Client Details & Rental Jobs
+    low_msg = (corrected_msg or req.message or "").lower()
+    has_owes_cue = bool(
+        re.search(r"\b(?:who\s+owes|who\s+hasn'?t\s+paid|who\s+did\s+not\s+pay|client\s+dues?|customer\s+dues?|pending\s+payments?|unpaid\s+payments?|overdue\s+payments?|balance\s+payments?|receivables?|pending\s+collections?)\b", low_msg)
+    )
+    if has_owes_cue and not (words & {"salary", "wage", "wages", "driver", "crew", "bata"}):
+        if "get_reports_summary" in permitted:
+            return _ok_tool("get_reports_summary", {"reportType": "customer_outstanding", **date_args}, lang, citations, started)
+        if "search_jobs" in permitted:
+            return _ok_tool("search_jobs", {"unpaidOnly": True, **date_args}, lang, citations, started)
+
+    if words & {"payment", "payments", "collection", "collections"} and not (words & {"salary", "wage", "bata", "pending", "unpaid", "overdue", "due", "balance", "bakki"}) and "search_job_payments" in permitted:
         p_args: dict[str, object] = dict(date_args)
         p_q = ctx_job_key or _clean_lookup_q("payment", "payments", "job", "jobs", "collection", "collections", "today", "yesterday", "month", "week")
         if p_q:

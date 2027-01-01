@@ -1,6 +1,7 @@
 import re
 import time
 
+from app.language.fuzzy_corrector import correct_words
 from app.language.normalizer import LanguageAnalysis
 from app.ocr.asset_cracker import enrich_multi_asset_extraction
 from app.ocr.rto_decoder import normalize_fuel_combination
@@ -474,12 +475,14 @@ def _try_expense_entry(
 ) -> AiChatTurnResponse | None:
     if "create_expense" not in permitted:
         return None
-    raw_words = set(re.findall(r"[a-z0-9_]+", (req.message or "").lower()))
-    if _is_read_question_not_write(req.message or "", raw_words):
+    msg_words = correct_words(set(re.findall(r"[a-z0-9_]+", (req.message or "").lower())))
+    if _is_read_question_not_write(req.message or "", msg_words):
         return None
-    if raw_words & {"update", "edit", "change", "maathu", "delete", "remove", "job", "jobs", "salary", "wage", "payment", "payments", "rate"}:
+    if msg_words & {"update", "edit", "change", "maathu", "delete", "remove", "job", "jobs", "salary", "wage", "payment", "payments", "rate"}:
         return None
-    if raw_words & {"maintenance", "maintance", "service"} and not (raw_words & {"expense", "expenses", "selavu", "bill", "cash", "upi", "gpay", "bank"}):
+    if msg_words & {"maintenance", "maintance", "service"} and not (msg_words & {"expense", "expenses", "selavu", "bill", "cash", "upi", "gpay", "bank"}):
+        return None
+    if re.search(r"\b(?:last|past|previous|prev)\s+\d+\s*(?:days?|weeks?|months?|years?)\b", (req.message or "").lower()) and not (msg_words & _WRITE_TRIGGERS):
         return None
 
     last_assistant = next((m.content.lower() for m in reversed(req.history) if m.role == "assistant"), "")
@@ -548,21 +551,20 @@ def _try_asset_entry(
     permitted: set[str],
     started: float,
 ) -> AiChatTurnResponse | None:
-    raw_words = set(re.findall(r"[a-z0-9_]+", (req.message or "").lower()))
-    if _is_read_question_not_write(req.message or "", raw_words):
+    if _is_read_question_not_write(req.message or "", words):
         return None
-    if raw_words & {"rate", "job", "jobs", "expense", "expenses", "salary", "wage", "payment", "payments", "maintenance", "maintance", "service", "meter"}:
+    if words & {"rate", "job", "jobs", "expense", "expenses", "salary", "wage", "payment", "payments", "maintenance", "maintance", "service", "meter"}:
         return None
-    if not (raw_words & {"add", "create", "new", "register", "podu", "pannu", "save"}):
+    if not (words & {"add", "create", "new", "register", "podu", "pannu", "save"}):
         return None
 
     low = (req.message or "").lower()
-    if "create_implement" in permitted and (raw_words & {"implement", "implements", "rotavator", "rotator", "kalappai", "kalapai", "cultivator", "plough", "trailer"}):
+    if "create_implement" in permitted and (words & {"implement", "implements", "rotavator", "rotator", "kalappai", "kalapai", "cultivator", "plough", "trailer"}):
         cat = (
-            "Rotavator" if raw_words & {"rotavator", "rotator"}
-            else ("Spring Cultivator" if "spring" in raw_words
-            else ("Trailer" if "trailer" in raw_words
-            else ("Kalappai" if raw_words & {"kalappai", "kalapai", "cultivator", "plough"} else None)))
+            "Rotavator" if words & {"rotavator", "rotator"}
+            else ("Spring Cultivator" if "spring" in words
+            else ("Trailer" if "trailer" in words
+            else ("Kalappai" if words & {"kalappai", "kalapai", "cultivator", "plough"} else None)))
         )
         # Extract explicit unit count (e.g. "add 3 spring kalappai own", "count 2")
         count_val = 1
@@ -570,14 +572,14 @@ def _try_asset_entry(
         if not cnt_m:
             cnt_m = re.search(r"\b(?:add|create|new|register|save)\s+(\d{1,2})\s+(?!tyne|tine|feet|ft|hp|blade)\w+", low)
         if not cnt_m:
-            cnt_m = re.search(r"\b(\d{1,2})\s+(?:spring|rotavator|rotator|kalappai|kalapai|cultivator|plough|trailer|implement|implements)\b", low)
+            cnt_m = re.search(r"\b(\d{1,2})\s+(?:spring|rotavator|rotator|rotavater|rotovator|kalappai|kalapai|kalapi|cultivator|plough|trailer|implement|implements)\b", low)
         if cnt_m:
             parsed_cnt = int(cnt_m.group(1))
             if 1 <= parsed_cnt <= 20:
                 count_val = parsed_cnt
 
         cleaned = re.sub(
-            r"\b(?:add|create|new|register|implement|implements|asset|podu|pannu|save|for|with|own|rental|lease|tractor|count|qty|quantity)\b",
+            r"\b(?:add|create|new|register|implement|implements|implementation|implemantation|asset|podu|pannu|save|for|with|own|rental|lease|tractor|tracter|count|qty|quantity)\b",
             " ",
             req.message or "",
             flags=re.IGNORECASE,
@@ -592,18 +594,18 @@ def _try_asset_entry(
                     "implementCategory": cat,
                     "implementName": cleaned if len(cleaned) >= 3 else cat,
                     "compatibleVehicleType": "Tractor",
-                    "ownershipType": "Rental" if "rental" in raw_words else ("Lease" if "lease" in raw_words else "Own"),
+                    "ownershipType": "Rental" if "rental" in words else ("Lease" if "lease" in words else "Own"),
                     "count": count_val,
                 },
                 lang, started,
             )
         return _clarification_resp(_IMPLEMENT_PROMPT, lang, started)
 
-    if "create_vehicle" in permitted and (raw_words & {"vehicle", "vevhicel", "vevicel", "tractor", "lorry", "jcb", "harvester", "tipper", "ev", "car", "suv", "van", "pickup", "bus", "auto", "scooter", "train", "express", "locomotive", "loco", "rail", "railcar", "coach", "metro", "crane", "forklift", "generator", "genset"}):
+    if "create_vehicle" in permitted and (words & {"vehicle", "vevhicel", "vevicel", "tractor", "lorry", "jcb", "harvester", "tipper", "ev", "car", "suv", "van", "pickup", "bus", "auto", "scooter", "train", "express", "locomotive", "loco", "rail", "railcar", "coach", "metro", "crane", "forklift", "generator", "genset"}):
         custom_asset_id = veh_plate
         if not custom_asset_id:
             cleaned_id_src = re.sub(
-                r"\b(?:add|create|new|register|vehicle|vevhicel|vevicel|asset|diesel|desiel|petrol|electric|cng|lpg|gas|own|rental|lease|podu|pannu|save|with|name|number)\b",
+                r"\b(?:add|create|new|register|vehicle|vevhicel|vevicel|vehical|asset|diesel|desiel|petrol|electric|cng|lpg|gas|own|rental|lease|podu|pannu|save|with|name|number)\b",
                 " ",
                 req.message or "",
                 flags=re.IGNORECASE,
@@ -616,7 +618,7 @@ def _try_asset_entry(
             if custom_m:
                 custom_asset_id = re.sub(r"\s+", " ", custom_m.group(0)).strip().upper()
 
-        plate_color = "green" if ("green" in raw_words and ("plate" in raw_words or "number" in raw_words or "ev" in raw_words)) else ("black" if "black" in raw_words and "plate" in raw_words else ("yellow" if "yellow" in raw_words and "plate" in raw_words else None))
+        plate_color = "green" if ("green" in words and ("plate" in words or "number" in words or "ev" in words)) else ("black" if "black" in words and "plate" in words else ("yellow" if "yellow" in words and "plate" in words else None))
         kb_filled = enrich_multi_asset_extraction(
             {
                 "meter_type": "vehicle",
@@ -630,9 +632,9 @@ def _try_asset_entry(
             image_count=1,
         )
         brand = kb_filled.get("brand_hint")
-        vtype = kb_filled.get("vehicle_type_hint") or ("Train" if raw_words & {"train", "express", "locomotive", "loco", "rail", "railcar", "coach", "metro"} else ("Crane" if "crane" in raw_words else ("Forklift" if "forklift" in raw_words else ("Generator" if raw_words & {"generator", "genset"} else ("Lorry" if "lorry" in raw_words else ("Backhoe Loader" if "jcb" in raw_words else ("Harvester" if "harvester" in raw_words else "Tractor")))))))
+        vtype = kb_filled.get("vehicle_type_hint") or ("Train" if words & {"train", "express", "locomotive", "loco", "rail", "railcar", "coach", "metro"} else ("Crane" if "crane" in words else ("Forklift" if "forklift" in words else ("Generator" if words & {"generator", "genset"} else ("Lorry" if "lorry" in words else ("Backhoe Loader" if "jcb" in words else ("Harvester" if "harvester" in words else "Tractor")))))))
         vcat = kb_filled.get("vehicle_category_hint") or ("Rail / Train" if vtype in {"Train", "Locomotive", "Rail Coach"} else ("Industrial" if vtype in {"Crane", "Forklift", "Generator"} else ("Commercial" if vtype in {"Lorry", "Mini Truck", "Pickup", "Bus"} else vtype)))
-        fuel = normalize_fuel_combination(kb_filled.get("fuel_type_hint"), context_text=req.message, plate_color=plate_color) or kb_filled.get("fuel_type_hint") or ("Electric" if vtype == "Train" and "diesel" not in raw_words else "Diesel")
+        fuel = normalize_fuel_combination(kb_filled.get("fuel_type_hint"), context_text=req.message, plate_color=plate_color) or kb_filled.get("fuel_type_hint") or ("Electric" if vtype == "Train" and "diesel" not in words else "Diesel")
         if custom_asset_id and brand:
             model = kb_filled.get("model_hint") or ""
             if not model:
@@ -671,6 +673,7 @@ def try_resolve_inbuilt_writes(
     date_args: dict[str, str],
     permitted: set[str],
     started: float,
+    ctx_job_key: str | None = None,
 ) -> AiChatTurnResponse | None:
     """Zero-token deterministic parsers for User, Asset, Salary, Payment, Job, Maintenance, and Expense entries."""
     return (
@@ -678,7 +681,7 @@ def try_resolve_inbuilt_writes(
         or _try_asset_entry(req, lang, words, veh_plate, permitted, started)
         or _try_salary_entry(req, lang, words, nums, permitted, started)
         or _try_payment_entry(req, lang, words, nums, permitted, started)
-        or try_job_update(req, lang, words, None, date_args, permitted, started, _tool_resp)
+        or try_job_update(req, lang, words, veh_plate, date_args, permitted, started, _tool_resp, ctx_job_key=ctx_job_key)
         or try_job_entry(
             req, lang, words, veh_plate, date_args, permitted, started,
             _WRITE_TRIGGERS, _READ_CONFLICTS, _tool_resp, _clarification_resp,

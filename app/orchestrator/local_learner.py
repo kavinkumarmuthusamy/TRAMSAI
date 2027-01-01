@@ -109,7 +109,8 @@ def _extract_vehicle_plate(text: str) -> str | None:
 
 def _structural_tokens(text: str, reference_date: str) -> tuple[str, set[str]]:
     norm = normalize_user_query(text, "auto", reference_date)
-    combined = f"{norm.normalized_english_hint} {text}"
+    # Use normalized/typo-corrected hint directly so raw misspellings (e.g. 'sawraj tracter') match clean learned rules
+    combined = norm.normalized_english_hint or text
     no_veh = _VEHICLE_RE.sub(" ", combined)
     no_dates = _ISO_DATE_RE.sub(" ", no_veh)
     raw_words = re.findall(r"[a-zA-Z\u0B80-\u0BFF\u0900-\u097F]+", no_dates.lower())
