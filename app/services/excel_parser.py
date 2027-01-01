@@ -27,6 +27,7 @@ from app.schemas import (
     AiExcelParsedRow,
 )
 from app.security import sanitize_and_detect_injection
+from app.services.document_data_extractor import extract_sheets_from_text_or_doc
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 15 * 1024 * 1024
@@ -691,43 +692,58 @@ def _map_and_validate_rows(
 
 
 def analyze_excel_upload(req: AiExcelAnalyzeRequest) -> AiExcelAnalyzeResponse:
-    try:
-        raw_bytes = base64.b64decode(req.file_base64, validate=False)
-    except Exception as exc:
-        raise ValueError("Invalid base64 file payload.") from exc
-
-    if not raw_bytes:
-        raise ValueError("Uploaded spreadsheet is empty.")
-    if len(raw_bytes) > MAX_FILE_BYTES:
-        raise ValueError("Spreadsheet must be 5 MB or smaller.")
-
-    ext = "." + (req.file_name.rsplit(".", 1)[-1].lower() if "." in req.file_name else "")
-    sheets: dict[str, list[list[str]]] = {}
-
-    if ext == ".xlsx" or raw_bytes[:4] == b"PK\x03\x04":
+    raw_bytes: bytes | None = None
+    has_raw_text = bool(req.raw_text and req.raw_text.strip())
+    if not has_raw_text:
         try:
-            sheets = _parse_xlsx_sheets(raw_bytes)
+            raw_bytes = base64.b64decode(req.file_base64, validate=False)
+        except Exception as exc:
+            raise ValueError("Invalid base64 file payload.") from exc
+
+        if not raw_bytes:
+            raise ValueError("Uploaded file is empty.")
+        if len(raw_bytes) > MAX_FILE_BYTES:
+            raise ValueError("File must be 5 MB or smaller.")
+
+    ext = "." + (req.file_name.rsplit(".", 1)[-1].lower() if "." in req.file_name else "txt")
+    sheets: dict[str, list[list[str]]] = {}
+    forced_module: str | None = req.target_module
+
+    if has_raw_text or ext in {".txt", ".md", ".log", ".json", ".docx", ".pdf"}:
+        try:
+            sheets, forced_module = extract_sheets_from_text_or_doc(
+                raw_bytes=raw_bytes,
+                raw_text=req.raw_text if has_raw_text else None,
+                file_name=req.file_name,
+                target_module=req.target_module,
+                date_normalizer=_normalize_date,
+            )
+        except zipfile.BadZipFile as exc:
+            raise ValueError("Invalid or corrupted .docx Word document.") from exc
+    elif ext == ".xlsx" or (raw_bytes is not None and raw_bytes[:4] == b"PK\x03\x04"):
+        try:
+            sheets = _parse_xlsx_sheets(raw_bytes or b"")
         except zipfile.BadZipFile as exc:
             raise ValueError("Invalid or corrupted .xlsx Excel file.") from exc
     elif ext == ".xls":
         # Legacy OLE2 binary Excel vs HTML-table .xls export
-        if raw_bytes[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        if raw_bytes is not None and raw_bytes[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
             raise ValueError("Legacy binary .xls format is not supported directly. Please save as .xlsx or .csv and upload again.")
-        if b"<table" in raw_bytes[:8192].lower():
+        if raw_bytes is not None and b"<table" in raw_bytes[:8192].lower():
             parser = _HtmlTableParser()
             parser.feed(raw_bytes.decode("utf-8", errors="ignore"))
             sheets = {"Sheet1": parser.rows}
         else:
-            sheets = {"Sheet1": _parse_delimited(raw_bytes)}
+            sheets = {"Sheet1": _parse_delimited(raw_bytes or b"")}
     elif ext == ".tsv":
-        sheets = {"Sheet1": _parse_delimited(raw_bytes, delimiter_hint="\t")}
-    elif ext in {".csv", ".txt"}:
-        sheets = {"Sheet1": _parse_delimited(raw_bytes)}
+        sheets = {"Sheet1": _parse_delimited(raw_bytes or b"", delimiter_hint="\t")}
+    elif ext == ".csv":
+        sheets = {"Sheet1": _parse_delimited(raw_bytes or b"")}
     else:
-        raise ValueError("Unsupported file type. Upload a .xlsx, .csv, or .tsv spreadsheet.")
+        raise ValueError("Unsupported file type. Upload .xlsx, .csv, .tsv, .txt, .md, .log, .json, .docx, or .pdf.")
 
     if not sheets:
-        raise ValueError("No readable sheets found in the uploaded file.")
+        raise ValueError("No readable sheets or records found in the uploaded file.")
 
     sheet_names = list(sheets.keys())
     selected_sheet = req.sheet_name if req.sheet_name in sheets else sheet_names[0]
@@ -737,7 +753,7 @@ def analyze_excel_upload(req: AiExcelAnalyzeRequest) -> AiExcelAnalyzeResponse:
     if not columns or not raw_rows:
         raise ValueError(f"Sheet '{selected_sheet}' has no header and data rows to import.")
 
-    module_key, confidence, auto_mapping = _detect_module(columns, req.file_name, req.target_module)
+    module_key, confidence, auto_mapping = _detect_module(columns, req.file_name, forced_module)
     if req.column_mapping:
         valid_keys = {s.key for s in _MODULE_SPECS[module_key][2]}
         col_mapping = {

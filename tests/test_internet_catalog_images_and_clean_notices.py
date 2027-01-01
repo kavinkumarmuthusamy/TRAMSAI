@@ -415,3 +415,140 @@ def test_implement_standalone_vs_with_vehicle_modes(monkeypatch: pytest.MonkeyPa
         )
     )
     assert "https://farm.example.com/tractor-cultivator-field.jpg" == in_field[0]
+
+
+def test_sv_gear_drive_rotavator_preserves_brand_subtype_and_duckduckgo_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    queries = build_catalog_image_queries(
+        asset_kind="implement",
+        implement_category="Rotavator",
+        implement_name="SV Gear Drive Rotavator",
+        detail_hint="Green and white SV Gear Drive Rotavator",
+        photo_mode="without_vehicle",
+    )
+    joined_q = " | ".join(queries).lower()
+    assert "sv gear drive rotavator" in joined_q
+    assert is_clean_catalog_image_url("https://tse2.mm.bing.net/th?id=OIP.test123&pid=Api")
+
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "", json_data: dict | None = None):
+            self.status_code = status_code
+            self.text = text
+            self._json_data = json_data
+
+        def json(self):
+            return self._json_data or {}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url: str, params=None, headers=None):
+            # Simulate Bing blocked (503) — DuckDuckGo MUST rescue the exact SV Gear Drive Rotavator photo!
+            if "bing.com" in url:
+                return FakeResp(503, text="")
+            if url == "https://duckduckgo.com/":
+                return FakeResp(200, text='var vqd="4-1234567890";')
+            if "duckduckgo.com/i.js" in url:
+                return FakeResp(
+                    200,
+                    json_data={
+                        "results": [
+                            {
+                                "title": "Generic Agricultural Rotavator Machine",
+                                "image": "https://generic.example.com/rotavator.jpg",
+                                "url": "https://generic.example.com/r",
+                            },
+                            {
+                                "title": "Green and white SV Gear Drive Rotavator Product",
+                                "image": "https://5.imimg.com/data5/sv-green-gear-drive-rotavator.png",
+                                "url": "https://www.indiamart.com/sv-rotavator",
+                            },
+                            {
+                                "title": "Spring Tulips Flowers",
+                                "image": "https://flowers.example.com/tulips.jpg",
+                                "url": "https://flowers.example.com",
+                            },
+                        ]
+                    },
+                )
+            return FakeResp(200, json_data={"query": {"pages": {}}})
+
+    monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
+
+    urls = asyncio.run(
+        search_catalog_images(
+            asset_kind="implement",
+            implement_category="Rotavator",
+            implement_name="SV Gear Drive Rotavator",
+            detail_hint="Green and white SV Gear Drive Rotavator",
+            photo_mode="without_vehicle",
+            limit=4,
+        )
+    )
+    assert urls
+    assert urls[0] == "https://5.imimg.com/data5/sv-green-gear-drive-rotavator.png"
+    assert not any("tulips" in u for u in urls)
+
+
+def test_without_vehicle_falls_back_to_wikimedia_when_search_engines_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeResp:
+        def __init__(self, status_code: int, text: str = "", json_data: dict | None = None):
+            self.status_code = status_code
+            self.text = text
+            self._json_data = json_data
+
+        def json(self):
+            return self._json_data or {}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url: str, params=None, headers=None):
+            if "commons.wikimedia.org" in url:
+                return FakeResp(
+                    200,
+                    json_data={
+                        "query": {
+                            "pages": {
+                                "1": {
+                                    "title": "File:Rotary_tiller_rotavator_product.jpg",
+                                    "imageinfo": [
+                                        {
+                                            "mime": "image/jpeg",
+                                            "width": 640,
+                                            "height": 480,
+                                            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/b/Rotavator.jpg/640px-Rotavator.jpg",
+                                        }
+                                    ],
+                                }
+                            }
+                        }
+                    },
+                )
+            return FakeResp(503, text="")
+
+    monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
+
+    urls = asyncio.run(
+        search_catalog_images(
+            asset_kind="implement",
+            implement_category="Rotavator",
+            implement_name="SV Gear Drive Rotavator",
+            photo_mode="without_vehicle",
+            limit=4,
+        )
+    )
+    assert urls == ["https://upload.wikimedia.org/wikipedia/commons/thumb/a/b/Rotavator.jpg/640px-Rotavator.jpg"]

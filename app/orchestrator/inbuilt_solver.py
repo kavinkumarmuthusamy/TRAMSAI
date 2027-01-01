@@ -575,17 +575,20 @@ def try_resolve_inbuilt(
         if "get_unsettled_crew" in permitted:
             return _ok_tool("get_unsettled_crew", {}, lang, citations, started)
 
-    # 3d. Excel / CSV bulk upload & import guidance (zero cloud tokens)
-    if (words & {"excel", "xlsx", "csv", "tsv", "spreadsheet"}) and not (words & {"export", "download"} and not (words & {"template", "upload", "import"})):
+    # 3d. Excel / CSV / Text / Word / PDF / JSON bulk upload & data gathering guidance (zero cloud tokens)
+    if (
+        (words & {"excel", "xlsx", "csv", "tsv", "spreadsheet", "docx", "pdf", "json", "txt", "notepad", "whatsapp"})
+        or (words & {"text", "note", "notes"} and words & {"upload", "import", "gather", "extract", "read", "paste", "add", "file"})
+    ) and not (words & {"export", "download"} and not (words & {"template", "upload", "import", "gather"})):
         elapsed = max(1, int((time.perf_counter() - started) * 1000))
         return AiChatTurnResponse(
             status="final_answer",
             reply=(
-                "**Upload Excel / CSV to Bulk Add Data in TRAMS:**\n"
-                "1. Tap the **Excel / Spreadsheet icon** next to the camera button in the chat box.\n"
-                "2. Upload any **`.xlsx`**, **`.csv`**, or **`.tsv`** file (up to 5 MB) — or click **Download Template** inside the modal.\n"
-                "3. TRAMS AI auto-detects the sheet, module, and columns for **Expenses**, **Vehicles**, **Implements**, **Clients**, **Drivers**, **Rate Cards**, and **Maintenance Records**.\n"
-                "4. Review valid/warning rows, adjust column mappings if needed, and click **Continue to Confirm**.\n"
+                "**Import Data from Excel, CSV, Text, Word, PDF, JSON, or Pasted Notes:**\n"
+                "1. Tap the **Import Data (Spreadsheet)** icon next to the camera button in the chat box.\n"
+                "2. **Upload a file** (`.xlsx`, `.csv`, `.tsv`, `.txt`, `.md`, `.log`, `.json`, `.docx`, or text-based `.pdf`, up to 5 MB) **OR** switch to **Paste Text / Notes** to paste WhatsApp logs, SMS bills, or key-value notes.\n"
+                "3. TRAMS AI automatically gathers rows for **Expenses**, **Vehicles**, **Implements**, **Clients**, **Drivers**, **Rate Cards**, and **Maintenance Records**.\n"
+                "4. Review columns/rows, fix anything flagged, and click **Continue to Confirm**.\n"
                 "5. Confirm the **orange preview card** (up to 50 rows per batch) — every record saves safely through your role permissions."
             ),
             detected_language=lang.detected_language,

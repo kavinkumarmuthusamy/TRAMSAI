@@ -311,6 +311,7 @@ async def enrich_asset_specs(
             vehicle_category_name=final_cat,
             implement_category=final_impl_cat,
             implement_name=final_impl_name,
+            detail_hint=req.query or final_desc or None,
             photo_mode="without_vehicle",
             limit=4,
         )
@@ -322,6 +323,7 @@ async def enrich_asset_specs(
             asset_kind="implement",
             implement_category=final_impl_cat,
             implement_name=final_impl_name,
+            detail_hint=req.query or final_desc or None,
             photo_mode="with_vehicle",
             limit=4,
         )

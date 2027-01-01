@@ -323,8 +323,9 @@ class AiRagSearchResponse(BaseModel):
 
 
 class AiExcelAnalyzeRequest(BaseModel):
-    file_name: str = Field(..., min_length=1, max_length=200)
-    file_base64: str = Field(..., min_length=1)
+    file_name: str = Field(default="pasted_notes.txt", min_length=1, max_length=200)
+    file_base64: str = Field(default="")
+    raw_text: str | None = Field(default=None, max_length=200000)
     sheet_name: str | None = Field(default=None, max_length=120)
     target_module: str | None = Field(default=None, max_length=40)
     column_mapping: dict[str, str] | None = None

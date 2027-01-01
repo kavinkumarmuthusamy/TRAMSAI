@@ -189,6 +189,9 @@ _TYPO_MAP: dict[str, str] = {
     "spredsheet": "spreadsheet", "spreadshet": "spreadsheet", "sheat": "sheet",
     "imprt": "import", "uplaod": "upload", "uplod": "upload", "uplode": "upload",
     "templte": "template", "templete": "template", "bulkupload": "bulk upload",
+    "drather": "gather", "gathr": "gather", "extrct": "extract", "readd": "read",
+    "notpad": "notepad", "watsapp": "whatsapp", "whasapp": "whatsapp", "jsn": "json",
+    "dox": "docx", "docxx": "docx", "pdff": "pdf", "tx": "txt",
     # Common brand spelling slips (mapped cleanly to proper capitalization)
     "swarj": "Swaraj", "swraj": "Swaraj", "sawraj": "Swaraj", "swarraj": "Swaraj",
     "saraj": "Swaraj", "swaraz": "Swaraj", "swraaj": "Swaraj", "sawaraaj": "Swaraj",
