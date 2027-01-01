@@ -575,7 +575,33 @@ def try_resolve_inbuilt(
         if "get_unsettled_crew" in permitted:
             return _ok_tool("get_unsettled_crew", {}, lang, citations, started)
 
-    # 3d. Additional documents / attachments lookup guidance (never dumps to failing cloud providers)
+    # 3d. Excel / CSV bulk upload & import guidance (zero cloud tokens)
+    if (words & {"excel", "xlsx", "csv", "tsv", "spreadsheet"}) and not (words & {"export", "download"} and not (words & {"template", "upload", "import"})):
+        elapsed = max(1, int((time.perf_counter() - started) * 1000))
+        return AiChatTurnResponse(
+            status="final_answer",
+            reply=(
+                "**Upload Excel / CSV to Bulk Add Data in TRAMS:**\n"
+                "1. Tap the **Excel / Spreadsheet icon** next to the camera button in the chat box.\n"
+                "2. Upload any **`.xlsx`**, **`.csv`**, or **`.tsv`** file (up to 5 MB) — or click **Download Template** inside the modal.\n"
+                "3. TRAMS AI auto-detects the sheet, module, and columns for **Expenses**, **Vehicles**, **Implements**, **Clients**, **Drivers**, **Rate Cards**, and **Maintenance Records**.\n"
+                "4. Review valid/warning rows, adjust column mappings if needed, and click **Continue to Confirm**.\n"
+                "5. Confirm the **orange preview card** (up to 50 rows per batch) — every record saves safely through your role permissions."
+            ),
+            detected_language=lang.detected_language,
+            citations=citations,
+            usage=AiUsageMetrics(
+                provider_key="local-inbuilt",
+                model_name="trams-inbuilt-nlp",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                estimated_cost_usd=0.0,
+                latency_ms=elapsed,
+            ),
+        )
+
+    # 3e. Additional documents / attachments lookup guidance (never dumps to failing cloud providers)
     if (words & {"document", "documents", "attachment", "attachments"}) and not (words & {"job", "jobs", "rate", "salary", "maintenance"}):
         if words & {"driver", "drivers", "license", "licence"} and "search_drivers" in permitted:
             drv_q = _clean_lookup_q("driver", "drivers", "document", "documents", "additional", "attachment", "attachments", "license", "licence")

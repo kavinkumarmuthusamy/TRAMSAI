@@ -184,6 +184,11 @@ _TYPO_MAP: dict[str, str] = {
     "pincde": "pincode", "pincod": "pincode",
     "hoiday": "holiday", "holidy": "holiday", "holliday": "holiday",
     "milege": "mileage", "mailege": "mileage", "milage": "mileage",
+    # Excel / CSV bulk import
+    "exel": "excel", "exl": "excel", "excell": "excel", "xlxs": "xlsx",
+    "spredsheet": "spreadsheet", "spreadshet": "spreadsheet", "sheat": "sheet",
+    "imprt": "import", "uplaod": "upload", "uplod": "upload", "uplode": "upload",
+    "templte": "template", "templete": "template", "bulkupload": "bulk upload",
     # Common brand spelling slips (mapped cleanly to proper capitalization)
     "swarj": "Swaraj", "swraj": "Swaraj", "sawraj": "Swaraj", "swarraj": "Swaraj",
     "saraj": "Swaraj", "swaraz": "Swaraj", "swraaj": "Swaraj", "sawaraaj": "Swaraj",

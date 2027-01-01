@@ -18,6 +18,8 @@ from app.schemas import (
     AiAssetEnrichResponse,
     AiChatTurnRequest,
     AiChatTurnResponse,
+    AiExcelAnalyzeRequest,
+    AiExcelAnalyzeResponse,
     AiMeterExtractRequest,
     AiMeterExtractionResponse,
     AiOpenDataLookupRequest,
@@ -29,6 +31,7 @@ from app.schemas import (
 )
 from app.security import verify_internal_service_token
 from app.services.asset_enricher import enrich_asset_specs
+from app.services.excel_parser import analyze_excel_upload
 from app.services.open_data_apis import (
     convert_currency_open_api,
     decode_vin_open_api,
@@ -168,6 +171,13 @@ def create_app(
     @app.post("/api/v1/assets/enrich", response_model=AiAssetEnrichResponse, dependencies=[Depends(_require_internal_auth)])
     async def assets_enrich(req: AiAssetEnrichRequest) -> AiAssetEnrichResponse:
         return await enrich_asset_specs(req, registry, settings)
+
+    @app.post("/api/v1/excel/analyze", response_model=AiExcelAnalyzeResponse, dependencies=[Depends(_require_internal_auth)])
+    async def excel_analyze(req: AiExcelAnalyzeRequest) -> AiExcelAnalyzeResponse:
+        try:
+            return analyze_excel_upload(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     @app.get("/api/v1/open-data/catalog", response_model=list[AiOpenDataSourceItem], dependencies=[Depends(_require_internal_auth)])
     async def open_data_catalog() -> list[AiOpenDataSourceItem]:

@@ -320,3 +320,46 @@ class AiOpenDataLookupResponse(BaseModel):
 class AiRagSearchResponse(BaseModel):
     query: str
     citations: list[AiRagCitation] = Field(default_factory=list)
+
+
+class AiExcelAnalyzeRequest(BaseModel):
+    file_name: str = Field(..., min_length=1, max_length=200)
+    file_base64: str = Field(..., min_length=1)
+    sheet_name: str | None = Field(default=None, max_length=120)
+    target_module: str | None = Field(default=None, max_length=40)
+    column_mapping: dict[str, str] | None = None
+
+
+class AiExcelFieldDef(BaseModel):
+    key: str
+    label: str
+    required: bool = False
+    data_type: str = "string"
+
+
+class AiExcelParsedRow(BaseModel):
+    row_index: int
+    raw: dict[str, str] = Field(default_factory=dict)
+    mapped: dict[str, Any] = Field(default_factory=dict)
+    is_valid: bool = True
+    errors: list[str] = Field(default_factory=list)
+
+
+class AiExcelAnalyzeResponse(BaseModel):
+    file_name: str
+    sheets: list[str] = Field(default_factory=list)
+    selected_sheet: str = ""
+    columns: list[str] = Field(default_factory=list)
+    detected_module: str
+    module_label: str
+    required_menu_key: str
+    module_confidence: float = 0.0
+    column_mapping: dict[str, str] = Field(default_factory=dict)
+    available_fields: list[AiExcelFieldDef] = Field(default_factory=list)
+    rows: list[AiExcelParsedRow] = Field(default_factory=list)
+    total_rows: int = 0
+    valid_rows: int = 0
+    invalid_rows: int = 0
+    max_confirm_batch: int = 50
+    injection_detected: bool = False
+    warnings: list[str] = Field(default_factory=list)
