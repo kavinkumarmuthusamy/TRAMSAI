@@ -63,3 +63,20 @@ def test_operational_gap_queries() -> None:
     assert _run("jobs without driver").tool_calls[0].arguments["gapType"] == "jobs_without_crew"
     assert _run("expenses without vehicle").tool_calls[0].arguments["gapType"] == "expenses_without_asset"
     assert _run("inactive vehicle list").tool_calls[0].arguments["gapType"] == "inactive_assets"
+
+
+def test_fuzzy_misspellings_and_clarification_chip_reentry() -> None:
+    r_typo = _run("houly charg impl list")
+    assert r_typo is not None and r_typo.status == "tool_calls"
+    assert r_typo.tool_calls[0].arguments["gapType"] == "assets_by_rate_unit"
+    assert r_typo.tool_calls[0].arguments["unitType"] == "Hours"
+
+    r_pin = _run("Show unpaid jobs for customerId 12 client Kavin Kumar")
+    assert r_pin is not None and r_pin.status == "tool_calls"
+    assert r_pin.tool_calls[0].arguments["customerId"] == 12
+    assert r_pin.tool_calls[0].arguments["paymentStatus"] == "unpaid"
+
+    r_veh_pin = _run("Show report for vehicleId 5 (TN36AB8461)")
+    assert r_veh_pin is not None and r_veh_pin.status == "tool_calls"
+    assert r_veh_pin.tool_calls[0].arguments["vehicleId"] == 5
+

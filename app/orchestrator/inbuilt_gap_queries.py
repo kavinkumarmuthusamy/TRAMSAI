@@ -114,6 +114,22 @@ def try_resolve_gap_or_filter_query(
     base_args: dict[str, object] = dict(date_args)
     if veh_plate:
         base_args["vehicleNumber"] = veh_plate
+    raw_low = (req.message or "").lower()
+    for id_key, pat in (
+        ("customerId", r"\bcustomerid\s+(\d+)\b"),
+        ("vehicleId", r"\bvehicleid\s+(\d+)\b"),
+        ("implementAssetId", r"\bimplementassetid\s+(\d+)\b"),
+        ("userId", r"\buserid\s+(\d+)\b"),
+    ):
+        im = re.search(pat, raw_low) or re.search(pat, low)
+        if im:
+            base_args[id_key] = int(im.group(1))
+
+    # 0. Pinned clarification chip re-entry (e.g. "Show unpaid jobs for customerId 12 client Kavin Kumar")
+    if "customerId" in base_args and re.search(r"\bunpaid|not\s+pay", low):
+        return _tool_resp({**base_args, "reportType": "unpaid", "paymentStatus": "unpaid"}, lang, citations, started)
+    if any(k in base_args for k in ("customerId", "vehicleId", "implementAssetId")) and ("report" in words or "show" in words):
+        return _tool_resp({**base_args, "reportType": "comprehensive"}, lang, citations, started)
 
     # 1. Implements or Vehicles NOT mapped to any rate card
     if has_missing and has_impl and not has_veh:

@@ -786,11 +786,25 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
         scope_lbl = ci.get("Scope") or "Organization"
         lines = [f"**Joined {rep_title} Report — {scope_lbl}**" + (f" *(Grouped by: {grp_lbl})*" if grp_lbl != "none" else "")]
 
+        if ci.get("NeedsClarification"):
+            prompt_txt = ci.get("ClarificationPrompt") or "Multiple records matched. Please confirm which one you mean:"
+            opts = ci.get("ClarificationOptions") or []
+            cl_lines = [prompt_txt]
+            for idx, opt_raw in enumerate(opts[:10], start=1):
+                if isinstance(opt_raw, dict):
+                    lbl = opt_raw.get("Label") or opt_raw.get("label") or ""
+                    if lbl:
+                        cl_lines.append(f"{idx}. **{lbl}**")
+            return "\n".join(cl_lines)
+
         af = ci.get("AppliedFilters")
         if isinstance(af, dict) and af:
             f_parts = [f"{fk}: `{fv}`" for fk, fv in af.items() if fv]
             if f_parts:
                 lines.append("- **Applied Filters:** " + " | ".join(f_parts))
+
+        if ci.get("AutoCorrectedNote"):
+            lines.append(f"- **Auto-Matched:** *{ci.get('AutoCorrectedNote')}*")
 
         gap_rows = ci.get("GapRows")
         gap_note = ci.get("GapSummaryNote")
