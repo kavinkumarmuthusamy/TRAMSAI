@@ -197,13 +197,18 @@ def try_job_entry(
                 break
 
     eff_veh = veh_plate or _extract_vehicle_plate(effective_text)
+    imp_job_m = re.search(r"\b(IMP-\d{1,6}|EQP-\d{1,6}|IMP\d{2,6})\b", effective_text, re.IGNORECASE)
+    imp_job_code = imp_job_m.group(1).upper() if imp_job_m else None
     without_veh = re.sub(re.escape(eff_veh), " ", effective_text, flags=re.IGNORECASE) if eff_veh else effective_text
+    if imp_job_code:
+        without_veh = re.sub(re.escape(imp_job_code), " ", without_veh, flags=re.IGNORECASE)
     iso_dates, without_dates = _extract_dates_iso_or_dmy(without_veh)
+    without_dates_units = re.sub(r"\bduck[\s-]*foot\b", "          ", without_dates, flags=re.IGNORECASE)
 
-    day_span_m = re.search(r"\b(\d{1,2})\s*(?:days?|naal)\b", without_dates, re.IGNORECASE)
+    day_span_m = re.search(r"\b(\d{1,2})\s*(?:days?|naal)\b", without_dates_units, re.IGNORECASE)
     qty_m = re.search(
         r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|hr|kilometers?|kms?|km|acres?|trips?|loads?|tons?|bags?|feet|ft)\b",
-        without_dates,
+        without_dates_units,
         re.IGNORECASE,
     )
     qty: float | int | None = None
@@ -289,6 +294,8 @@ def try_job_entry(
             "unitType": unit_type,
             "quantity": qty,
         }
+        if imp_job_code:
+            args["implementName"] = imp_job_code
         if len(iso_dates) >= 2:
             args["jobEndDate"] = iso_dates[1]
         elif num_days and num_days > 1:

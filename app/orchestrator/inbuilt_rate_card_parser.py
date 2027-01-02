@@ -27,6 +27,12 @@ _UNIT_KEYWORDS = (
     ("fixed", "Fixed"),
 )
 _UNIT_ALT = r"(?:hours?|hourly|hrs?|kilometers?|kilometres?|kms?|km|days?|daily|acres?|trips?|loads?|tonnes?|tons?|bags?|feet|foot|ft|fixed)"
+_NON_UNIT_PHRASES_RE = re.compile(r"\b(?:duck[\s-]*foot|foot[\s-]*(?:pedal|rest|valve|board|step)|square\s+foot)\b", re.IGNORECASE)
+_IMPLEMENT_CODE_RE = re.compile(r"\b(IMP-\d{1,6}|EQP-\d{1,6}|IMP\d{2,6}|\d[A-Z]{2}\d{3,5})\b", re.IGNORECASE)
+_BARE_IMPL_PHRASE_RE = re.compile(
+    r"\b((?:\d{1,2}\s*-?\s*tyne\s+)?(?:rigid\s+|spring(?:\s+loaded)?\s+|hydraulic\s+|duck[\s-]*foot\s+)*(?:rotavator|rotator|cultivator|kalappai|kalapai|disc\s+plough|disc\s+harrow|mb\s+plough|trailer|trolley|leveller|leveler|seed\s+drill|sprayer|ridger|subsoiler))\b",
+    re.IGNORECASE,
+)
 _VEHICLE_TYPE_KEYWORDS = ("tractor", "jcb", "backhoe loader", "lorry", "truck", "tipper", "harvester", "trailer", "car")
 _SKIP_PHRASES = {
     "no", "none", "nil", "na", "n/a", "skip", "-", "general", "all", "standard",
@@ -69,47 +75,64 @@ def _extract_parenthesized_or_value(seg: str, label_re: str) -> str | None:
     return val or None
 
 
+def _extract_implement_code(text: str, veh_plate: str | None = None) -> str | None:
+    cleaned = re.sub(re.escape(veh_plate), " ", text or "", flags=re.IGNORECASE) if veh_plate else (text or "")
+    for m in _IMPLEMENT_CODE_RE.finditer(cleaned):
+        code = m.group(1).upper()
+        if code.startswith("JOB-"):
+            continue
+        if veh_plate and re.sub(r"[\s-]+", "", code) == re.sub(r"[\s-]+", "", veh_plate.upper()):
+            continue
+        return code
+    return None
+
+
 def _extract_multi_rate_lines(text: str, veh_plate: str | None) -> tuple[list[dict[str, object]], float | int | None, str]:
     cleaned = re.sub(re.escape(veh_plate), " ", text or "", flags=re.IGNORECASE) if veh_plate else (text or "")
+    # Mask non-unit phrases like "Duck Foot" so "foot" never becomes unitType="Feet"
+    unit_scan = _NON_UNIT_PHRASES_RE.sub(lambda m: " " * len(m.group(0)), cleaned)
     waiting_val: float | int | None = None
     wait_m = re.search(
         r"\bwaiting(?:\s*charge)?(?:\s*/?\s*(?:hr|hour))?\s*[-:=]?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b",
-        cleaned,
+        unit_scan,
         re.IGNORECASE,
     )
     if wait_m:
         w = float(wait_m.group(1).replace(",", ""))
         if w > 0:
             waiting_val = int(w) if w.is_integer() else w
+        unit_scan = unit_scan[:wait_m.start()] + " " + unit_scan[wait_m.end():]
         cleaned = cleaned[:wait_m.start()] + " " + cleaned[wait_m.end():]
 
     lines: list[dict[str, object]] = []
     consumed_spans: list[tuple[int, int]] = []
     seen_units: set[str] = set()
 
-    # Pattern 1: "<unit> [-:= rs/inr rate is] <amount>" (e.g., "( hour -rs 1000)", "hour rate is 1000", "acre 1500")
-    p_unit_first = re.compile(
-        rf"\b({_UNIT_ALT})\b(?:\s*(?:rate(?:\s+per\s+unit)?|charge|price|is|=|:|-|\(|in|inr|rs\.?|₹|/))*?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b",
+    # Pattern 1 (check first for explicit slash/per rates like "rs 900 / 1 hr", "₹1500/acre", "1800 / 2 hrs")
+    p_num_first = re.compile(
+        rf"(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{{3}})*(?:\.\d+)?)\s*(?:rs\.?|inr|₹)?\s*(?:per|/|for)\s*(?:(\d+(?:\.\d+)?)\s*)?({_UNIT_ALT})\b",
         re.IGNORECASE,
     )
-    for m in p_unit_first.finditer(cleaned):
-        u = _norm_unit(m.group(1))
-        val = float(m.group(2).replace(",", ""))
+    for m in p_num_first.finditer(unit_scan):
+        raw_val = float(m.group(1).replace(",", ""))
+        denom = float(m.group(2)) if m.group(2) else 1.0
+        val = raw_val / denom if denom > 0 else raw_val
+        u = _norm_unit(m.group(3))
         if u and val > 0 and u not in seen_units:
             seen_units.add(u)
-            lines.append({"unitType": u, "ratePerUnit": int(val) if val.is_integer() else val})
+            lines.append({"unitType": u, "ratePerUnit": int(val) if val.is_integer() else round(val, 2)})
             consumed_spans.append((m.start(), m.end()))
 
-    # Pattern 2: "<amount> [rs/inr per /] <unit>" (e.g., "1000 per hour", "₹1500/acre")
-    p_num_first = re.compile(
-        rf"(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{{3}})*(?:\.\d+)?)\s*(?:rs\.?|inr|₹)?\s*(?:per|/|for)\s*({_UNIT_ALT})\b",
+    # Pattern 2 (tight unit-first connector — never bridges across unrelated sentences!)
+    p_unit_first = re.compile(
+        rf"\b({_UNIT_ALT})\b(?:\s*(?:rate(?:\s+per\s+unit)?|charge|price|is|in|inr|rs\.?|₹|[-:=(/])){{0,4}}\s*(\d+(?:,\d{{3}})*(?:\.\d+)?)\b",
         re.IGNORECASE,
     )
-    for m in p_num_first.finditer(cleaned):
+    for m in p_unit_first.finditer(unit_scan):
         if any(not (m.end() <= s or m.start() >= e) for s, e in consumed_spans):
             continue
-        val = float(m.group(1).replace(",", ""))
-        u = _norm_unit(m.group(2))
+        u = _norm_unit(m.group(1))
+        val = float(m.group(2).replace(",", ""))
         if u and val > 0 and u not in seen_units:
             seen_units.add(u)
             lines.append({"unitType": u, "ratePerUnit": int(val) if val.is_integer() else val})
@@ -118,14 +141,15 @@ def _extract_multi_rate_lines(text: str, veh_plate: str | None) -> tuple[list[di
     # Strip matched rate spans for cleaner targetQuery extraction
     leftover = cleaned
     for s, e in sorted(consumed_spans, reverse=True):
-        leftover = leftover[:s] + " " + leftover[e:]
+        if e <= len(leftover):
+            leftover = leftover[:s] + " " + leftover[e:]
 
     # Pattern 3: Separate numbered "Unit Type (Hours)" + "Rate per Unit (in INR 1000)"
     if not lines:
-        u_m = re.search(rf"\b({_UNIT_ALT})\b", leftover, re.IGNORECASE)
+        u_m = re.search(rf"\b({_UNIT_ALT})\b", unit_scan, re.IGNORECASE)
         r_m = re.search(
             r"(?:rate(?:\s+per\s+unit)?\s*(?:in\s*(?:rs\.?|inr|₹)|is|=|:|-)?\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(?:rs\.?|inr|₹)\s*(\d+(?:,\d{3})*(?:\.\d+)?))",
-            leftover,
+            unit_scan,
             re.IGNORECASE,
         )
         if u_m and r_m:
@@ -218,12 +242,24 @@ def _parse_single_turn_rate_args(text: str) -> tuple[dict[str, object], list[dic
                 args["vehicleTypeName"] = vt.upper() if vt == "jcb" else vt.title()
                 break
 
-        impl_phrase = _extract_implement_phrase(text, veh_plate)
-        if impl_phrase:
-            if re.match(r"^[A-Z0-9]{2,5}-?\d+$", impl_phrase, re.IGNORECASE):
-                args["implementName"] = impl_phrase
+        imp_code = _extract_implement_code(text, veh_plate)
+        if imp_code:
+            args["implementName"] = imp_code
+        else:
+            impl_phrase = _extract_implement_phrase(text, veh_plate)
+            if impl_phrase:
+                if re.match(r"^[A-Z0-9]{2,5}-?\d+$", impl_phrase, re.IGNORECASE):
+                    args["implementName"] = impl_phrase.upper()
+                else:
+                    args["implementCategory"] = impl_phrase
             else:
-                args["implementCategory"] = impl_phrase
+                bare_impl = _BARE_IMPL_PHRASE_RE.search(leftover)
+                if bare_impl and not re.search(r"\brate\s+cards?\b", text, re.IGNORECASE):
+                    bare_val = re.sub(r"\s+", " ", bare_impl.group(1)).strip()
+                    unlabeled = _extract_unlabeled_target(leftover)
+                    # Do not truncate unlabeled targets like "5 kalappai" to just "kalappai"
+                    if not (unlabeled and len(unlabeled) > len(bare_val) and unlabeled.lower().endswith(bare_val.lower())):
+                        args["implementName"] = bare_val
 
         cust_match = re.search(
             r"(?:client|customer)(?:\s+name)?\s*[:=-]\s*([A-Za-z0-9 ._-]{2,40})|\bfor\s+(?:client|customer)\s+([A-Za-z0-9 ._-]{2,40})",
@@ -295,12 +331,21 @@ def try_resolve_rate_card_entry(
     if has_read_cue and not has_create_verb and not rate_lines and waiting_val is None:
         return None
 
+    has_currency_per_unit = bool(
+        re.search(
+            rf"(?:rs\.?|inr|₹)\s*\d+(?:,\d{{3}})*(?:\.\d+)?\s*(?:/|per)\s*(?:\d+(?:\.\d+)?\s*)?{_UNIT_ALT}\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
     is_explicit_rate_spec = bool(
-        ("rate" in words or len(rate_lines) >= 2)
+        ("rate" in words or len(rate_lines) >= 2 or has_currency_per_unit)
         and rate_lines
         and (
             _extract_vehicle_plate(text)
+            or _extract_implement_code(text)
             or _extract_implement_phrase(text)
+            or _BARE_IMPL_PHRASE_RE.search(text)
             or (words & set(_VEHICLE_TYPE_KEYWORDS))
             or "implement" in words
             or "kalappai" in words
