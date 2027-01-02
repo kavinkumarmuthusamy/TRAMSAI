@@ -10,6 +10,7 @@ from app.language.fuzzy_corrector import (
 )
 from app.language.normalizer import LanguageAnalysis
 from app.orchestrator.inbuilt_calculator import try_resolve_calculation_query
+from app.orchestrator.inbuilt_gap_queries import try_resolve_gap_or_filter_query
 from app.orchestrator.inbuilt_rate_card_parser import try_resolve_rate_card_entry
 from app.orchestrator.inbuilt_reports import try_resolve_unified_report_query
 from app.orchestrator.inbuilt_update_parsers import try_resolve_entity_updates
@@ -551,10 +552,20 @@ def try_resolve_inbuilt(
         return calc_res
 
     # All remaining built-in intents are READ-ONLY queries; abort if write/comparison intent present
-    # Allow brand name "New Holland" without treating "new" as a write verb
+    # Allow brand name "New Holland" without treating "new" as a write verb,
+    # and allow read queries like "job cancel list" / "cancelled jobs" without treating "cancel" as a delete command.
     effective_write_excludes = _WRITE_EXCLUDES - ({"new"} if "new holland" in (corrected_msg or "").lower() else set())
+    if words & {"list", "show", "get", "give", "all", "report", "count", "view", "find", "cancelled", "canceled", "cancled"}:
+        effective_write_excludes = effective_write_excludes - {"cancel"}
     if words & effective_write_excludes:
         return None
+
+    # 2c. Cross-table gap/missing-mapping audits, rate-unit filters, cancelled jobs & client unpaid jobs
+    gap_res = try_resolve_gap_or_filter_query(
+        req, lang, citations, words, veh_plate, date_args, permitted, started, corrected_msg=corrected_msg,
+    )
+    if gap_res is not None:
+        return gap_res
 
     # 3. Cross-table joined report across all TRAMS tables with arbitrary filters & grouping
     unified_rep = try_resolve_unified_report_query(

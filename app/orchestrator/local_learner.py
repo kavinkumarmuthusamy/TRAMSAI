@@ -792,6 +792,23 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
             if f_parts:
                 lines.append("- **Applied Filters:** " + " | ".join(f_parts))
 
+        gap_rows = ci.get("GapRows")
+        gap_note = ci.get("GapSummaryNote")
+        if isinstance(gap_rows, list) and (gap_rows or gap_note):
+            if gap_note:
+                lines.append(f"- **Summary:** {gap_note}")
+            for idx, gr_raw in enumerate(gap_rows[:25], start=1):
+                if not isinstance(gr_raw, dict):
+                    continue
+                gr = _CiRow(gr_raw)
+                tenant_tag = f" *({gr.get('TenantName')})*" if gr.get("TenantName") else ""
+                detail_txt = f" | {gr.get('Detail')}" if gr.get("Detail") else ""
+                lines.append(
+                    f"{idx}. **{gr.get('CodeOrPlate') or '-'}** — {gr.get('NameOrLabel') or '-'}{tenant_tag} "
+                    f"({gr.get('Category') or 'Asset'}) | **{gr.get('StatusLabel') or '-'}**{detail_txt}"
+                )
+            return "\n".join(lines)
+
         kpi_parts = [
             f"Jobs: **{tot.get('TotalJobsCount') or 0}**" + (f" (Unpaid: {tot.get('UnpaidJobsCount') or 0})" if tot.get("UnpaidJobsCount") else ""),
             f"Expenses: **{tot.get('TotalExpensesCount') or 0}**",
@@ -854,7 +871,7 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
                 asset_txt = vehs + (f" + {imps}" if imps else "")
                 bal_txt = f" | Bal: {_fmt_inr(j.get('BalanceAmount') or 0)}" if j.get("BalanceAmount") is not None else ""
                 lines.append(
-                    f"{idx}. **{j.get('JobKey')}** ({j.get('JobStartDate')}) — {j.get('CustomerName')} | {asset_txt}"
+                    f"{idx}. **{j.get('JobKey')}** [{j.get('JobStatus') or '-'}] ({j.get('JobStartDate')}) — {j.get('CustomerName')} | {asset_txt}"
                     + (f" | Crew: {crew}" if crew else "")
                     + f" | Amt: {_fmt_inr(j.get('TotalAmount') or 0)}{bal_txt}"
                 )
