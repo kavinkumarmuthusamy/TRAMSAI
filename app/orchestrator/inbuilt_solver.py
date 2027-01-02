@@ -12,6 +12,7 @@ from app.language.normalizer import LanguageAnalysis
 from app.orchestrator.inbuilt_calculator import try_resolve_calculation_query
 from app.orchestrator.inbuilt_rate_card_parser import try_resolve_rate_card_entry
 from app.orchestrator.inbuilt_reports import try_resolve_unified_report_query
+from app.orchestrator.inbuilt_update_parsers import try_resolve_entity_updates
 from app.orchestrator.inbuilt_write_parsers import try_resolve_inbuilt_writes
 from app.orchestrator.local_learner import (
     _extract_non_vehicle_numbers,
@@ -505,7 +506,12 @@ def try_resolve_inbuilt(
             ),
         )
 
-    # 0. Rate Card creation (4 scopes, multi-line rates, inline numbered answers, or multi-turn) before _WRITE_EXCLUDES
+    # 0a. All-column entity updates (Vehicle, Implement, Rate Card, Customer/Driver/Staff) before create flows
+    upd_res = try_resolve_entity_updates(req, lang, words, permitted, started)
+    if upd_res is not None:
+        return upd_res
+
+    # 0b. Rate Card creation (4 scopes, multi-line rates, inline numbered answers, or multi-turn) before _WRITE_EXCLUDES
     rate_card_res = try_resolve_rate_card_entry(req, lang, citations, words, permitted, started, ctx_veh_plate=veh_plate)
     if rate_card_res is not None:
         return rate_card_res
