@@ -164,9 +164,11 @@ async def run_chat_turn(
             fallback_notice=fallback_notice,
         )
 
+    raw_reply = turn_result.reply_text or "I could not generate a response for that request."
+    cleaned_reply = _sanitize_user_reply(raw_reply, req.company_name, req.message)
     return AiChatTurnResponse(
         status="final_answer",
-        reply=turn_result.reply_text or "I could not generate a response for that request.",
+        reply=cleaned_reply,
         detected_language=lang.detected_language,
         normalized_query_hint=lang.normalized_english_hint,
         citations=[] if is_tool_turn else citations,
@@ -174,3 +176,31 @@ async def run_chat_turn(
         injection_warning=injection_warning,
         fallback_notice=fallback_notice,
     )
+
+
+def _sanitize_user_reply(reply: str, company_name: str | None, user_message: str | None) -> str:
+    """Strips accidental developer jargon or unrequested single-org name headers from ANY AI provider reply."""
+    import re as _re
+
+    out_lines: list[str] = []
+    comp = (company_name or "").strip()
+    user_asked_comp = bool(comp and comp.lower() in (user_message or "").lower())
+    for line in (reply or "").splitlines():
+        if _re.search(r"^\s*[-*]\s*\*?\*?Applied Filters\*?\*?\s*:.*\b(?:GapType|ReportType|GroupBy|CalcType)\b", line, _re.IGNORECASE):
+            continue
+        if _re.search(r"\b(?:implements_without_rate|vehicles_without_rate|assets_by_rate_unit|idle_vehicles|idle_implements|vehicles_without_maintenance|drivers_without_salary_config|drivers_expiring_license|jobs_without_crew|expenses_without_asset|inactive_assets)\b", line):
+            line = _re.sub(
+                r"\b(?:GapType\s*:\s*)?`?(?:implements_without_rate|vehicles_without_rate|assets_by_rate_unit|idle_vehicles|idle_implements|vehicles_without_maintenance|drivers_without_salary_config|drivers_expiring_license|jobs_without_crew|expenses_without_asset|inactive_assets)`?",
+                "",
+                line,
+                flags=_re.IGNORECASE,
+            ).strip()
+            if not line or line in {"-", "*", "•"}:
+                continue
+        line = _re.sub(r"\bJoined\s+(Cross-Table\s+)?", "", line)
+        line = _re.sub(r"\s*\(Joined\)", "", line)
+        line = _re.sub(r"\(Implement\s*\(([^)]+)\)\)", r"(\1)", line, flags=_re.IGNORECASE)
+        if comp and not user_asked_comp and "All Organizations" not in line and line.lstrip().startswith(("**", "#")):
+            line = _re.sub(rf"\s*[—–-]\s*{_re.escape(comp)}(?=\*?\*?\s*$|\s*\*?\(by )", "", line, flags=_re.IGNORECASE)
+        out_lines.append(line)
+    return "\n".join(out_lines).strip() or (reply or "")

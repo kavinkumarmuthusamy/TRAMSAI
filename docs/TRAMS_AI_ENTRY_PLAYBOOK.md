@@ -264,3 +264,35 @@ TRAMS AI integrates **8 zero-API-key open-source / public government APIs** rout
 - `AiMeterPhotoModal` keeps `generateStudioImage=false` and lets users pick between **Brand Photo (Internet)** (with up to 4 candidates + refresh) and **Uploaded Photo (`#1..#3`)**, validated with SSRF protection in `.NET` before persisting.
 - Secondary-provider quota/billing errors (`HTTP 429` / `400`) are suppressed from `fallback_notice` whenever at least one configured AI provider succeeds.
 - Neutral placeholders with `Tab · Try` autofill (`SampleTextField`) and dynamic company/trained starter cards prevent hardcoded personal names or plates across UI/API/AI prompts.
+
+---
+
+## 19. Cross-Table Gap Audits, Fuzzy Disambiguation, All-Column Edits & Universal Edit Prefill (`v4.0`)
+
+![TRAMS AI — Cross-Table Gap Audits, Fuzzy Correction & Disambiguation](./images/trams-gap-joins-disambiguation.jpg)
+
+### 19.1 11 Zero-Token Cross-Table Gap & Anti-Join Queries (`gapType`)
+Executed via `query_unified_report` inside `AiRepository.UnifiedReports.Gaps.cs` with strict tenant isolation & live RBAC (`rate_cards:View`, `salary_configs:View`, etc.):
+- `implements_without_rate` — `"implementation list give not maped the rate"`
+- `vehicles_without_rate` — `"vevical list without rate card"`
+- `assets_by_rate_unit` (`unitType`) — `"hr charge vevical or implemantation list"`
+- `idle_vehicles` / `idle_implements` — assets with zero active jobs in period
+- `vehicles_without_maintenance` — vehicles with zero logged service records
+- `drivers_without_salary_config` — active crew missing both user-specific & role-default rules
+- `drivers_expiring_license` — missing, expired, or expiring-within-30-days licenses
+- `jobs_without_crew` — non-cancelled jobs without driver/crew assignment
+- `expenses_without_asset` — unassigned general expenses
+- `inactive_assets` — vehicles & implements in `Maintenance` or `Inactive` status
+
+Plus direct zero-token status/payment filters: `"job cancle list"` (`jobStatus="Cancelled"`), `"scheduled/completed/in progress jobs"`, and `"kavin client not pay job list"` (`paymentStatus="unpaid"`, `customerName="kavin"`).
+
+### 19.2 Fuzzy Spelling Correction & Disambiguation Confirmation Chips
+- `fuzzy_corrector.py` repairs field/status typos (`cancle`/`cancled`/`rattu`, `maped`/`unmaped`, `fiels`, `coloum`, `houly`, `chargs`, `ratecard`, `impl`, `inactiv`, `unusd`, `unassignd`, `expierd`) while protecting plates, `IMP-xxxx` codes, and pinned ID tokens (`customerid`, `vehicleid`, `implementassetid`, `userid`, `ratecardid`, `jobid`, `expenseid`).
+- `AiFuzzyEntityMatcher` auto-resolves a **single** fuzzy hit with `*Auto-Matched:*` and returns `NeedsClarification: true` with clickable confirmation chips (`ClarificationOptions`) when **multiple** clients, vehicles, or implements match; tapping a chip re-enters zero-token via pinned ID.
+
+### 19.3 Implement Code Guard, All-Column Edits & Universal Edit-Card Prefill
+- `inbuilt_rate_card_parser.py` masks `"Duck Foot"` (never misparsed as `Feet`), extracts `IMP-xxxx` / `EQP-xxxx`, computes slash rates (`rs 900 / 1 hr` → `Hours: 900`, `rs 1800 / 2 hrs` → `Hours: 900`), and preserves `targetQuery` on explicit `add rate card ...` unlabeled queries.
+- `inbuilt_update_parsers.py` routes `"update vehicle ..."`, `"edit implement IMP-0008 ..."`, `"update rate card ..."`, and `"edit customer/driver/loader ..."` straight to `update_vehicle`, `update_implement`, `update_rate_card`, and `update_user` (`status Maintenance` safe).
+- `AiProposalCard.tsx` + `AiWritePreviewService.Edit.cs` prefill **every Preview field** (incl. `Rate Card Name`, `.00` cleanup, and label-match fallback) with live DB `<select>` dropdowns, Rate Card target mutual-exclusivity sync, and inline screen validations.
+- `image_selector.py` runs 2-stage pixel + Vision-AI contact-sheet catalog selection with a 6h `_DEAD_URL_CACHE` (eliminating dead 404/watermark images).
+- **Verified Snapshot (`2027-01-02`)**: `53` tools (`33` Read / `20` Write), `23` `AiController` endpoints, `TRAMSAPI.Tests` `58/58`, `TRAMSAI` pytest `102 passed`, `TRAMSUI` build `2,231 modules / 0 errors`.

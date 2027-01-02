@@ -347,6 +347,8 @@ _IGNORE_SCALAR_KEYS = frozenset({
     "tenantid", "createdby", "updatedby", "createdat", "updatedat",
     "imageurl", "rcbookurl", "insuranceurl", "fitnesscerturl", "permiturl",
     "billimageurl", "profileimageurl", "logourl", "scope",
+    "calctype", "gaptype", "reporttype", "groupby", "totalcount", "appliedfilters",
+    "gapsummarynote", "needsclarification", "autocorrectednote",
 })
 
 _TOOL_LABELS = {
@@ -379,7 +381,7 @@ _TOOL_LABELS = {
     "get_salary_calculation": "Salary & Payroll Calculation",
     "get_expense_and_profit_calculation": "Expense & Profit Calculation",
     "get_maintenance_due_calculation": "Maintenance Service Calculation",
-    "query_unified_report": "Joined Cross-Table Report",
+    "query_unified_report": "Report",
     "search_entities": "Matching Fleet Records",
 }
 
@@ -781,10 +783,36 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
     if calc_type == "unified_cross_table_report":
         tot_raw = ci.get("Totals") or {}
         tot = _CiRow(tot_raw) if isinstance(tot_raw, dict) else _CiRow({})
-        rep_title = str(ci.get("ReportType") or "comprehensive").replace("_", " ").title()
-        grp_lbl = str(ci.get("GroupBy") or "none")
-        scope_lbl = ci.get("Scope") or "Organization"
-        lines = [f"**Joined {rep_title} Report — {scope_lbl}**" + (f" *(Grouped by: {grp_lbl})*" if grp_lbl != "none" else "")]
+        raw_rep = str(ci.get("ReportType") or "comprehensive").strip().lower()
+        friendly_titles = {
+            "implements_without_rate": "Implements Without Rate Card",
+            "vehicles_without_rate": "Vehicles Without Rate Card",
+            "assets_by_rate_unit": "Rate Cards by Unit",
+            "idle_vehicles": "Vehicles Without Jobs",
+            "idle_implements": "Unused Implements",
+            "vehicles_without_maintenance": "Vehicles Without Service Records",
+            "drivers_without_salary_config": "Staff Without Salary Rules",
+            "drivers_expiring_license": "Drivers With Missing or Expiring License",
+            "jobs_without_crew": "Jobs Without Driver / Crew",
+            "expenses_without_asset": "General Expenses",
+            "inactive_assets": "Inactive or Maintenance Assets",
+            "comprehensive": "Summary Report",
+            "unpaid": "Unpaid Jobs",
+            "jobs": "Jobs",
+            "payments": "Payments",
+            "profit": "Profit Report",
+            "expenses": "Expenses",
+            "maintenance": "Maintenance",
+            "vehicle": "Vehicle Summary",
+            "client": "Client Summary",
+            "crew": "Crew Summary",
+            "implement": "Implement Summary",
+        }
+        rep_title = friendly_titles.get(raw_rep, raw_rep.replace("_", " ").title())
+        grp_lbl = str(ci.get("GroupBy") or "none").strip().lower()
+        raw_scope = str(ci.get("Scope") or "").strip()
+        # Only show organization scope when Developer views multiple orgs ("AllOrganizations")
+        scope_suffix = " (All Organizations)" if raw_scope.lower() == "allorganizations" else ""
 
         if ci.get("NeedsClarification"):
             prompt_txt = ci.get("ClarificationPrompt") or "Multiple records matched. Please confirm which one you mean:"
@@ -798,30 +826,91 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
             return "\n".join(cl_lines)
 
         af = ci.get("AppliedFilters")
-        if isinstance(af, dict) and af:
-            f_parts = [f"{fk}: `{fv}`" for fk, fv in af.items() if fv]
-            if f_parts:
-                lines.append("- **Applied Filters:** " + " | ".join(f_parts))
+        friendly_filter_labels = {
+            "fromdate": "From",
+            "todate": "To",
+            "customer": "Client",
+            "vehicle": "Vehicle",
+            "vehicletype": "Vehicle Type",
+            "brand": "Brand",
+            "fueltype": "Fuel",
+            "implement": "Implement",
+            "implementcategory": "Category",
+            "crew": "Staff",
+            "role": "Role",
+            "jobkey": "Job",
+            "jobstatus": "Status",
+            "paymentstatus": "Payment",
+            "paymentmode": "Mode",
+            "expensecategory": "Category",
+            "maintenancetype": "Service",
+            "worklocation": "Location",
+            "unittype": "Unit",
+        }
+        # Never show internal developer filter keys like GapType / ReportType / GroupBy / Query
+        filter_parts: list[str] = []
+        unit_title_prefix = ""
+        if isinstance(af, dict):
+            for fk, fv in af.items():
+                if not fv:
+                    continue
+                fk_low = str(fk).strip().lower()
+                if fk_low in {"gaptype", "reporttype", "groupby", "query"}:
+                    continue
+                if fk_low == "unittype" and raw_rep == "assets_by_rate_unit":
+                    unit_title_prefix = f"{fv} "
+                    continue
+                label = friendly_filter_labels.get(fk_low)
+                if label:
+                    filter_parts.append(f"{label}: {str(fv).replace('_', ' ')}")
 
-        if ci.get("AutoCorrectedNote"):
-            lines.append(f"- **Auto-Matched:** *{ci.get('AutoCorrectedNote')}*")
-
+        grp_suffix = f" by {grp_lbl.title()}" if grp_lbl != "none" else ""
         gap_rows = ci.get("GapRows")
         gap_note = ci.get("GapSummaryNote")
         if isinstance(gap_rows, list) and (gap_rows or gap_note):
-            if gap_note:
-                lines.append(f"- **Summary:** {gap_note}")
+            title = f"{unit_title_prefix}{rep_title}" if unit_title_prefix else rep_title
+            count_suffix = f" ({len(gap_rows)})" if gap_rows else ""
+            lines = [f"**{title}{count_suffix}{scope_suffix}**"]
+            if filter_parts:
+                lines.append("*" + " · ".join(filter_parts) + "*")
+            if ci.get("AutoCorrectedNote"):
+                lines.append(f"*Auto-matched: {ci.get('AutoCorrectedNote')}*")
+            if not gap_rows:
+                lines.append(str(gap_note or "No matching records found."))
+                return "\n".join(lines)
+
+            redundant_statuses = {
+                "no rate card mapped", "no jobs assigned", "no service record",
+                "no salary config", "no driver / crew", "unassigned / general",
+            }
             for idx, gr_raw in enumerate(gap_rows[:25], start=1):
                 if not isinstance(gr_raw, dict):
                     continue
                 gr = _CiRow(gr_raw)
-                tenant_tag = f" *({gr.get('TenantName')})*" if gr.get("TenantName") else ""
-                detail_txt = f" | {gr.get('Detail')}" if gr.get("Detail") else ""
+                raw_cat = str(gr.get("Category") or "").strip()
+                # Flatten nested "Implement (Rotavator)" -> "Rotavator"
+                m_nested = re.match(r"^Implement\s*\((.+)\)$", raw_cat, flags=re.IGNORECASE)
+                clean_cat = m_nested.group(1).strip() if m_nested else raw_cat
+                raw_status = str(gr.get("StatusLabel") or "").strip()
+                tenant_tag = f" ({gr.get('TenantName')})" if gr.get("TenantName") else ""
+                bits = []
+                if clean_cat and clean_cat.lower() != "uncategorized":
+                    bits.append(clean_cat)
+                if raw_status and raw_status.lower() not in redundant_statuses:
+                    bits.append(f"**{raw_status}**")
+                if gr.get("Detail"):
+                    bits.append(str(gr.get("Detail")))
+                meta = (" | " + " | ".join(bits)) if bits else ""
                 lines.append(
-                    f"{idx}. **{gr.get('CodeOrPlate') or '-'}** — {gr.get('NameOrLabel') or '-'}{tenant_tag} "
-                    f"({gr.get('Category') or 'Asset'}) | **{gr.get('StatusLabel') or '-'}**{detail_txt}"
+                    f"{idx}. **{gr.get('CodeOrPlate') or '-'}** — {gr.get('NameOrLabel') or '-'}{tenant_tag}{meta}"
                 )
             return "\n".join(lines)
+
+        lines = [f"**{rep_title}{grp_suffix}{scope_suffix}**"]
+        if filter_parts:
+            lines.append("*" + " · ".join(filter_parts) + "*")
+        if ci.get("AutoCorrectedNote"):
+            lines.append(f"*Auto-matched: {ci.get('AutoCorrectedNote')}*")
 
         kpi_parts = [
             f"Jobs: **{tot.get('TotalJobsCount') or 0}**" + (f" (Unpaid: {tot.get('UnpaidJobsCount') or 0})" if tot.get("UnpaidJobsCount") else ""),
@@ -829,8 +918,8 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
             f"Maintenance: **{tot.get('TotalMaintenanceCount') or 0}**" + (f" (Overdue: {tot.get('OverdueMaintenanceCount') or 0})" if tot.get("OverdueMaintenanceCount") else ""),
         ]
         if tot.get("TotalPayrollTalliesCount"):
-            kpi_parts.append(f"Payroll Tallies: **{tot.get('TotalPayrollTalliesCount')}**")
-        lines.append("- **Joined Records:** " + " | ".join(kpi_parts))
+            kpi_parts.append(f"Payroll: **{tot.get('TotalPayrollTalliesCount')}**")
+        lines.append("- **Records:** " + " | ".join(kpi_parts))
 
         fin_parts = []
         if tot.get("TotalBilled") is not None:
@@ -846,11 +935,12 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
         if tot.get("NetOperatingProfit") is not None:
             fin_parts.append(f"Net Profit: **{_fmt_inr(tot.get('NetOperatingProfit') or 0)}**")
         if fin_parts:
-            lines.append("- **Financial Summary:** " + " | ".join(fin_parts))
+            lines.append("- **Totals:** " + " | ".join(fin_parts))
 
         groups = ci.get("GroupedSummaries")
         if isinstance(groups, list) and groups:
-            lines.append("\n**Grouped Cross-Table Breakdown:**")
+            grp_heading = f"Summary by {grp_lbl.title()}" if grp_lbl != "none" else "Summary"
+            lines.append(f"\n**{grp_heading}:**")
             for idx, g_raw in enumerate(groups[:10], start=1):
                 if not isinstance(g_raw, dict):
                     continue
@@ -874,7 +964,7 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
 
         job_rows = ci.get("JobRows")
         if isinstance(job_rows, list) and job_rows:
-            lines.append("\n**Jobs & Operations (Joined):**")
+            lines.append("\n**Jobs:**")
             for idx, j_raw in enumerate(job_rows[:8], start=1):
                 if not isinstance(j_raw, dict):
                     continue
@@ -892,7 +982,7 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
 
         exp_rows = ci.get("ExpenseRows")
         if isinstance(exp_rows, list) and exp_rows:
-            lines.append("\n**Expenses (Joined):**")
+            lines.append("\n**Expenses:**")
             for idx, e_raw in enumerate(exp_rows[:8], start=1):
                 if not isinstance(e_raw, dict):
                     continue
@@ -904,7 +994,7 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
 
         maint_rows = ci.get("MaintenanceRows")
         if isinstance(maint_rows, list) and maint_rows:
-            lines.append("\n**Maintenance (Joined):**")
+            lines.append("\n**Maintenance:**")
             for idx, m_raw in enumerate(maint_rows[:6], start=1):
                 if not isinstance(m_raw, dict):
                     continue
@@ -916,7 +1006,7 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
 
         pay_rows = ci.get("PayrollRows")
         if isinstance(pay_rows, list) and pay_rows:
-            lines.append("\n**Payroll Tallies (Joined):**")
+            lines.append("\n**Payroll:**")
             for idx, p_raw in enumerate(pay_rows[:6], start=1):
                 if not isinstance(p_raw, dict):
                     continue
@@ -927,7 +1017,7 @@ def _format_single_tool_output(out: AiToolExecutionOutput) -> str:
                 )
 
         if not any([job_rows, exp_rows, maint_rows, pay_rows, groups]):
-            lines.append("\n_No matching records found across the joined tables for these filters._")
+            lines.append("\n_No matching records found._")
         return "\n".join(lines)
 
     items = ci.get("Items")

@@ -80,3 +80,39 @@ def test_fuzzy_misspellings_and_clarification_chip_reentry() -> None:
     assert r_veh_pin is not None and r_veh_pin.status == "tool_calls"
     assert r_veh_pin.tool_calls[0].arguments["vehicleId"] == 5
 
+
+def test_clean_user_facing_gap_format_and_cloud_sanitizer() -> None:
+    from app.orchestrator.chat_service import _sanitize_user_reply
+    from app.orchestrator.local_learner import _format_single_tool_output
+    from app.schemas import AiToolExecutionOutput
+
+    raw_json = (
+        '{"CalcType":"unified_cross_table_report","ReportType":"implements_without_rate","GroupBy":"none",'
+        '"Scope":"Kavin","AppliedFilters":{"GapType":"implements_without_rate"},'
+        '"GapSummaryNote":"Found 4 implement(s) with no active rate card mapped.",'
+        '"GapRows":['
+        '{"Category":"Implement (Rotavator)","CodeOrPlate":"IMP-0004","NameOrLabel":"Medium Rotavator","StatusLabel":"No Rate Card Mapped","Detail":"Own | Active"},'
+        '{"Category":"Implement (Kalappai)","CodeOrPlate":"IMP-0007","NameOrLabel":"Spring Cultivator","StatusLabel":"No Rate Card Mapped","Detail":"Own | Active"}'
+        ']}'
+    )
+    out = _format_single_tool_output(AiToolExecutionOutput(call_id="c1", tool_name="query_unified_report", succeeded=True, output_json=raw_json))
+    assert "**Implements Without Rate Card (2)**" in out
+    assert "IMP-0004" in out and "Rotavator" in out
+    assert "IMP-0007" in out and "Kalappai" in out
+    for forbidden in ("Joined", "Kavin", "GapType", "implements_without_rate", "Applied Filters", "Implement (", "No Rate Card Mapped"):
+        assert forbidden not in out, f"Leaked '{forbidden}' in:\n{out}"
+
+    noisy_cloud = (
+        "**Joined Implements Without Rate Report — Kavin**\n"
+        "- **Applied Filters:** GapType: `implements_without_rate`\n"
+        "1. IMP-0004 — Medium Rotavator (Implement (Rotavator)) | Own | Active"
+    )
+    cleaned = _sanitize_user_reply(noisy_cloud, "Kavin", "implementation name give not maped the rate")
+    assert "Joined" not in cleaned
+    assert "Kavin" not in cleaned
+    assert "GapType" not in cleaned
+    assert "implements_without_rate" not in cleaned
+    assert "(Rotavator)" in cleaned
+    assert "Implement (" not in cleaned
+
+

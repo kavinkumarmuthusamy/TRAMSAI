@@ -1418,7 +1418,9 @@ def test_unified_cross_table_report_routing_filters_and_formatting(tmp_path: Pat
     )
     assert fmt_resp.status_code == 200
     txt = fmt_resp.json()["reply"]
-    assert "Alpha Transport" in txt
+    assert "Summary Report by Vehicle" in txt
+    assert "Alpha Transport" not in txt
+    assert "Joined" not in txt
     assert "₹22,000.00" in txt
     assert "₹16,100.00" in txt
     assert "JOB-6001" in txt

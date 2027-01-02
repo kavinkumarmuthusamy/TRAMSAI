@@ -488,7 +488,7 @@ def try_resolve_inbuilt(
             "- **Jobs & Payments:** `create job`, `extend this job 2 days`, `who owes me money`, `pending payments`, `record payment 5000 cash`\n"
             "- **Maintenance & Salary:** `TN56 oil change 14900`, `maintenance due`, `calculate salary`, `monthly 18000 3 daily days at 700`\n"
             "- **Math, GST & Units:** `1200 * 4 + 300`, `5000 + 18% gst`, `3 acres to cents`, `fuel needed for 300 km at 6 kmpl`\n"
-            "- **Reports & Bulk Import:** `joined report client wise`, `last financial year profit report`, or upload Excel/CSV/Text/PDF via the spreadsheet icon\n"
+            "- **Reports & Bulk Import:** `client wise report`, `last financial year profit report`, or upload Excel/CSV/Text/PDF via the spreadsheet icon\n"
             "- **Smart Photo & Open Data:** Upload vehicle/implement/bill/meter photos, or ask weather, pincode, distance & holidays."
         )
         return AiChatTurnResponse(

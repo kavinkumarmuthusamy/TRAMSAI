@@ -1,7 +1,7 @@
 # TRAMS AI — System Design, Flowcharts & Architecture Guide (`AIDOCUMENT`)
 
-**Document Version:** `3.1` *(Synced with Implemented Codebase)*  
-**Last Updated:** `2026-12-31`  
+**Document Version:** `4.0` *(Synced with Implemented Codebase)*  
+**Last Updated:** `2027-01-02`  
 **Stack Covered:** `TRAMSUI` (`React + TypeScript + Vite`) ↔ `TRAMSAPI` (`.NET 10 Clean Architecture` + `PostgreSQL` + `Cloudinary`) ↔ `TRAMSAI` (`Python FastAPI`)  
 
 > [!IMPORTANT]
@@ -16,12 +16,14 @@
 4. [Write Action Safety & Meter OCR Pipeline](#4-write-action-safety--meter-ocr-pipeline)
 5. [Multilingual Normalizer & Voice Assistant Pipeline](#5-multilingual-normalizer--voice-assistant-pipeline)
 6. [PostgreSQL AI Data Model (7 Tables — `tb_trams_ai_*`)](#6-postgresql-ai-data-model-7-tables--tb_trams_ai_)
-7. [Complete 44-Tool Allowlist & RBAC Permission Matrix](#7-complete-44-tool-allowlist--rbac-permission-matrix)
+7. [Complete 53-Tool Allowlist & RBAC Permission Matrix](#7-complete-53-tool-allowlist--rbac-permission-matrix)
 8. [Multi-Provider Failover, Keep-Alive & Environment Configuration](#8-multi-provider-failover-keep-alive--environment-configuration)
 9. [API Endpoint Reference & Planned Extensions](#9-api-endpoint-reference--planned-extensions)
 10. [Complete Screen Inventory, Validations & Use Cases](#10-complete-screen-inventory-validations--use-cases)
 11. [TRAMSUI Responsive Multi-Screen & Quick AI Architecture](#11-tramsui-responsive-multi-screen--quick-ai-architecture)
-12. [Free Open-Source Data APIs & Smart Brand Photo Onboarding](#12-free-open-source-data-apis--smart-brand-photo-onboarding)
+12. [Free Open-Source Data APIs & 2-Stage Brand Photo Onboarding](#12-free-open-source-data-apis--smart-brand-photo-onboarding)
+13. [Cross-Table Gap Audits, Fuzzy Correction, Disambiguation & All-Column Edits (`v4.0`)](#13-cross-table-gap-audits-fuzzy-correction-disambiguation--all-column-edits-v40)
+14. [Bulk Data Import, Voice Studio Redesign & Verified Test Coverage](#14-bulk-data-import-voice-studio-redesign--verified-test-coverage)
 
 ---
 
@@ -30,7 +32,7 @@
 ![TRAMS AI — Total System Architecture](./images/trams-total-system-architecture.jpg)
 
 ### Technical & Logical Design Principles
-1. **Strict Separation of Authority**: `TRAMSUI` captures natural language, voice, and photos across every workspace screen (`DashboardLayout`, `DriverLayout`, and `AiQuickDrawer`) and displays reviewable diffs (`AiProposalCard` with inline edit); `TRAMSAPI` (`.NET 10`) authenticates JWTs, resolves live company permissions via `AiPermissionChecker`, owns all **44 allowlisted tools (`31` Read + `13` Write Previews)**, persists audit logs, and commits data via existing business services; `TRAMSAI` (`Python FastAPI`) handles NLP normalization, `local-inbuilt` zero-token routing, `local-cache` replay, approved RAG search, local Ollama execution, cloud failover, and hybrid OCR without ever holding PostgreSQL credentials.
+1. **Strict Separation of Authority**: `TRAMSUI` captures natural language, voice, documents/spreadsheets, and photos across every workspace screen (`DashboardLayout`, `DriverLayout`, and `AiQuickDrawer`) and displays reviewable diffs (`AiProposalCard` with universal Preview-to-Edit prefill, real lookup `<select>` dropdowns, target mutual-exclusivity sync, and inline screen validations); `TRAMSAPI` (`.NET 10`) authenticates JWTs, resolves live company permissions via `AiPermissionChecker`, owns all **53 allowlisted tools (`33` Read + `20` Write Previews)**, persists audit logs, and commits data via existing business services; `TRAMSAI` (`Python FastAPI`) handles fuzzy NLP normalization, `local-inbuilt` zero-token routing (including 11 gap audits, rate-card slash parsing & all-column edit parsers), `local-cache` replay, approved RAG search, local Ollama execution, cloud failover, 2-stage visual/Vision-AI catalog image selection, and hybrid OCR without ever holding PostgreSQL credentials.
 2. **Defense-in-Depth Security**: Browser-supplied or LLM-supplied tenant IDs/roles are never trusted; every read/write executes under the authenticated user's live DB RBAC matrix, and secrets/API keys remain isolated inside server `.env` and encrypted host config.
 3. **Interactive Color-Coded Component Map**:
 
@@ -52,10 +54,10 @@ flowchart TB
     end
 
     subgraph API["TRAMSAPI — .NET 10 Security & Business Core"]
-        CTRL["AiController (/api/ai/* · 19 Endpoints)\nJWT Auth + AiLimiter Rate Limit"]:::dotnet
+        CTRL["AiController (/api/ai/* · 23 Endpoints)\nJWT Auth + AiLimiter Rate Limit"]:::dotnet
         PERM["AiPermissionChecker\nLive PostgreSQL Role & Menu Check"]:::dotnet
-        ORCH["AiChatService\nMulti-Hop Orchestrator + Recipe Metadata"]:::dotnet
-        TOOLS["AiToolRegistry + Executors\n(31 Read Tools + 13 Write Previews)"]:::dotnet
+        ORCH["AiChatService\nMulti-Hop Orchestrator + Clarification Chips"]:::dotnet
+        TOOLS["AiToolRegistry + Executors\n(33 Read Tools + 20 Write Previews)"]:::dotnet
         CONFIRM["AiWriteConfirmationService\nSingle-Use Token + Version Hash Lock"]:::dotnet
         FEED["AiFeedbackUsageService\nAdmin Approval -> [LOCAL_SKILL] / [LOCAL_QA]"]:::dotnet
         METER["AiMeterService\nParallel Upload + OCR & Review Card Builder"]:::dotnet
@@ -426,11 +428,11 @@ erDiagram
 
 ---
 
-## 7. Complete 44-Tool Allowlist & RBAC Permission Matrix
+## 7. Complete 53-Tool Allowlist & RBAC Permission Matrix
 
-Every tool in [AiToolRegistry.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.cs), [AiToolRegistry.Extended.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.Extended.cs), and [AiToolRegistry.UnifiedReports.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.UnifiedReports.cs) explicitly declares `MenuKey` and `RequiredAction`. Tools missing from a user's live role permissions are excluded before Python/LLM invocation and refused if hallucinated or replayed locally.
+Every tool in [AiToolRegistry.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.cs), [AiToolRegistry.Extended.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.Extended.cs), [AiToolRegistry.UnifiedReports.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.UnifiedReports.cs), [AiToolRegistry.AssetOnboarding.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.AssetOnboarding.cs), and [AiToolRegistry.EntityUpdates.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAPI.Application/Services/AI/AiToolRegistry.EntityUpdates.cs) explicitly declares `MenuKey` and `RequiredAction`. Tools missing from a user's live role permissions are excluded before Python/LLM invocation and refused if hallucinated or replayed locally.
 
-### 7.1 Allowlisted Read Tools (`31` Tools — Live Queries via `AiReadToolExecutor`)
+### 7.1 Allowlisted Read Tools (`33` Tools — Live Queries via `AiReadToolExecutor`)
 
 | Tool Name | MenuKey | Action | Primary Purpose |
 |---|---|---|---|
@@ -464,9 +466,11 @@ Every tool in [AiToolRegistry.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAP
 | `get_salary_calculation` | `financials` | `View` | Monthly base pro-ration, daily overrides, bata & net balance calculation |
 | `get_expense_and_profit_calculation` | `expenses` | `View` | Categorized expense spend + operating net profit calculation |
 | `get_maintenance_due_calculation` | `maintenance` | `View` | Overdue / Due Soon service reading calculation & maintenance spend |
-| `query_unified_report` | `reports` | `View` | Cross-table joined query across Jobs, Fleet, Implements, Crew, Payments, Expenses, Maintenance & Payroll |
+| `query_unified_report` | `reports` | `View` | Cross-table joined query + **11 `gapType` anti-joins**, `unitType` filter, fuzzy auto-match & `NeedsClarification` chips |
+| `search_entities` | `ai_assistant` | `View` | Cross-module fuzzy search for misspelled brand, vehicle, implement, client, driver & user names |
+| `enrich_asset_specs` | `ai_assistant` | `View` | Indian RTO plate decode, fuel/EV confirmation, NHTSA vPIC/Wikipedia enrichment & 2-stage brand photo lookup |
 
-### 7.2 Allowlisted Write Tools (`13` Tools — Always Produce Preview + Confirmation Token)
+### 7.2 Allowlisted Write Tools (`20` Tools — Always Produce Preview + Confirmation Token)
 
 | Tool Name | MenuKey | Action | Destructive | Target Business Operation |
 |---|---|---|---|---|
@@ -483,6 +487,13 @@ Every tool in [AiToolRegistry.cs](file:///d:/workspace/NavShift/TRAMSAPI/TRAMSAP
 | `create_rate_card` | `rate_cards` | `Create` | No | Creates multi-unit rate card across any of the 4 target scopes + optional Vehicle+Implement pairing |
 | `create_user` | `settings` | `Create` | No | Creates Customer/Driver/Loader/Owner user (+ Driver license profile when permitted) |
 | `create_salary_config` | `salary_configs` | `Create` | No | Configures crew/role salary basis, bata, percentage limits & temporary overrides |
+| `create_vehicle` | `vehicles` | `Create` | No | Adds new vehicle from 1–3 photos or chat clue with catalog/uploaded photo saved to Cloudinary |
+| `create_implement` | `implements` | `Create` | No | Adds 1–20 identical implement assets with auto-generated unique `ImplementCode` per item |
+| `create_implements_batch` | `implements` | `Create` | No | Adds multiple distinct implement cards (each with count 1–20 & photo) in one confirmation card |
+| `update_vehicle` | `vehicles` | `Edit` | No | All-column edit: plate, type, brand, model, fuel, km/hours, speed, year, supports implements, ownership, status, notes |
+| `update_implement` | `implements` | `Edit` | No | All-column edit: name, category/master, ownership, status, notes |
+| `update_rate_card` | `rate_cards` | `Edit` | No | All-column edit: name, target scope, customer, unit type, rate/unit, waiting charge/hr, active status, description |
+| `update_user` | `settings` | `Edit` | No | All-column edit for Customer/Driver/Loader/Operator/Owner (+ Driver license, expiry, experience & specialization) |
 
 ---
 
@@ -516,15 +527,18 @@ Keep all API keys strictly in server `.env` / environment variables — **never*
 
 ## 9. API Endpoint Reference & Planned Extensions
 
-### Implemented Endpoints (`AiController` — `19` Endpoints under `[Route("api/ai")]`)
+### Implemented Endpoints (`AiController` — `23` Endpoints under `[Route("api/ai")]`)
 - `GET /api/ai/providers` — List configured providers and capabilities
 - `GET /api/ai/health-status` & `POST /api/ai/wakeup` — Inspect / trigger Python engine readiness & provider probe
 - `GET /api/ai/conversations`, `GET /api/ai/conversations/{conversationId}/messages`, `DELETE /api/ai/conversations/{conversationId}` — Per-tenant & per-user chat threads
-- `POST /api/ai/chat` — Multi-hop AI chat orchestrator (rate-limited by `AiLimiter`)
+- `POST /api/ai/chat` — Multi-hop AI chat orchestrator (rate-limited by `AiLimiter`; supports native clickable `ClarificationOptions` on ambiguous reads & writes)
 - `POST /api/ai/actions/{proposalId}/confirm`, `POST /api/ai/actions/{proposalId}/cancel`, & `POST /api/ai/actions/{proposalId}/revise` — Confirm, abort, or edit non-destructive pending write proposals
+- `POST /api/ai/assets/enrich` — Progressive Indian RTO decode, fuel/EV check, Wikipedia/vPIC lookup & 2-stage brand photo candidates
 - `POST /api/ai/meter-readings/analyze` & `POST /api/ai/meter-readings/prepare-save` — Parallel Cloudinary upload + hybrid OCR + human review → preview card
+- `POST /api/ai/excel/analyze` & `POST /api/ai/excel/prepare-import` — Excel/CSV/TSV/Text/Word/PDF/JSON bulk upload analysis, column remap & confirmation card
 - `POST /api/ai/feedback`, `GET /api/ai/feedback`, `PATCH /api/ai/feedback/{feedbackId}/review`, `POST /api/ai/training-examples` — Submit 👍/👎 feedback, 1-click **`Teach Local AI`**, admin review, and company entry rules
-- `GET /api/ai/usage` & `GET /api/ai/audits` — Token/cost breakdown (including `$0.00` local savings) & compliance audits
+- `GET /api/ai/usage` & `GET /api/ai/audits` — Token/cost breakdown (Developer-only UI visibility) & compliance audits
+- `GET /api/ai/open-data/catalog` & `POST /api/ai/open-data/lookup` — Zero-API-key live weather, route/fuel, PIN, VIN, Wikipedia, FX & holidays lookup
 
 ### Planned Extensions *(Future UI Wiring)*
 1. **Direct DL / RC Auto-Fill Button inside `DriversPage.tsx` & `VehiclesPage.tsx` Forms**: Reuse `AiMeterPhotoModal` inside individual add/edit modals (already supported directly in Chat / `AiMeterPhotoModal`).
@@ -639,6 +653,54 @@ flowchart LR
   - `ENABLE_OPEN_DATA_APIS=true`
   - `ENABLE_INTERNET_CATALOG_IMAGES=true`
   - `DEFAULT_FUEL_PRICE_INR=94.0`
+
+---
+
+## 13. Cross-Table Gap Audits, Fuzzy Correction, Disambiguation & All-Column Edits (`v4.0`)
+
+![TRAMS AI — Cross-Table Gap Audits, Fuzzy Correction & Disambiguation](./images/trams-gap-joins-disambiguation.jpg)
+
+### 13.1 11 Cross-Table Missing-Mapping & Operational Gap Queries (`gapType`)
+All executed inside `AiRepository.UnifiedReports.Gaps.cs` via `query_unified_report` with strict tenant isolation & live RBAC gating (`rate_cards:View`, `salary_configs:View`, `vehicles:View`, `implements:View`, `jobs:View`, `maintenance:View`, `drivers:View`, `expenses:View`):
+
+| `gapType` | Anti-Join / Filter Logic | Example Natural Prompt |
+|---|---|---|
+| `implements_without_rate` | `ImplementAssets` with no active direct or category `RateCard` | `"implementation list give not maped the rate"` |
+| `vehicles_without_rate` | `Vehicles` with no active direct or `VehicleType` `RateCard` | `"vevical list without rate card"` |
+| `assets_by_rate_unit` | Active `RateCards` filtered by `unitType` (`Hours`/`Days`/`Kilometers`/`Acre`/`Trip`/`Load`/`Ton`/`Bag`/`Feet`/`Fixed`) | `"hr charge vevical or implemantation list"` |
+| `idle_vehicles` | `Vehicles` with zero non-cancelled jobs in period | `"idle vehicle list"` |
+| `idle_implements` | `ImplementAssets` with zero non-cancelled jobs in period | `"unused implement list"` |
+| `vehicles_without_maintenance` | `Vehicles` with zero `VehicleMaintenanceRecords` | `"vehicles without maintenance list"` |
+| `drivers_without_salary_config` | Active crew missing both user-specific & role-default `SalaryConfig` | `"drivers without salary config"` |
+| `drivers_expiring_license` | Active drivers missing `LicenseNo`, expired, or expiring ≤ 30 days | `"expired license drivers list"` |
+| `jobs_without_crew` | Non-cancelled jobs with zero `JobCrewAssignments` | `"jobs without driver"` |
+| `expenses_without_asset` | `Expenses` linked to neither vehicle nor implement | `"expenses without vehicle"` |
+| `inactive_assets` | Vehicles & implements in `Maintenance` or `Inactive` status | `"inactive vehicle list"` |
+
+Plus direct zero-token status/payment filters: `"job cancle list"` (`jobStatus=Cancelled`), `"scheduled/completed/in progress jobs"`, and `"kavin client not pay job list"` (`paymentStatus=unpaid`, `customerName=kavin`).
+
+### 13.2 Field & Data Spelling Correction + Clickable Disambiguation Chips
+- **`fuzzy_corrector.py`**: Normalizes domain field/status typos (`vevical`, `implemantation`, `impl`, `cancle`, `cancled`, `rattu`, `maped`, `unmaped`, `fiels`, `coloum`, `speling`, `mistack`, `confuction`, `mached`, `houly`, `chargs`, `ratecard`, `inactiv`, `unusd`, `unassignd`, `expierd`) while protecting vehicle plates, `IMP-xxxx` codes, and pinned ID tokens (`customerid`, `vehicleid`, `implementassetid`, `userid`, `ratecardid`, `jobid`, `expenseid`).
+- **`Duck Foot` & Implement Code Guards (`inbuilt_rate_card_parser.py`, `inbuilt_ops_parsers.py`)**: Masks non-unit phrases (`Duck Foot`, `foot pedal/rest/valve/board/step`, `square foot`), extracts `IMP-xxxx` / `EQP-xxxx` codes, divides slash rates (`rs 900 / 1 hr` → `Hours: 900`, `rs 1800 / 2 hrs` → `Hours: 900`), and preserves `targetQuery` on explicit `add rate card ...` unlabeled queries.
+- **Disambiguation (`NeedsClarification`)**: `AiRepository.UnifiedReports.Gaps.cs` runs `AiFuzzyEntityMatcher` on `CustomerName`, `VehicleNumber`, and `ImplementName`. A **single** fuzzy hit auto-resolves with an `*Auto-Matched:*` note; **multiple** hits return `NeedsClarification: true` with clickable confirmation chips via `AiChatService.TryExtractReadClarification`, re-entering `inbuilt_gap_queries.py` at 0 tokens using the pinned ID.
+
+### 13.3 Universal Preview-to-Edit Prefill & All-Column Entity Edits
+- **`AiProposalCard.tsx` + `AiWritePreviewService.Edit.cs`**: Every Preview row (including `Rate Card Name`) prefills its Edit box (with generic normalized label fallback & `.00` cleanup). Strict operational tools render live DB `<select>` dropdowns from `AiAssistantPage.tsx` lookups (`vehicles`, `vehicleTypes`, `vehicleCategories`, `vehicleBrands`, `fuelTypes`, `implementationMasters`, `implementsList`, `customersList`, `driversList`, `maintenanceTypes`), sync Rate Card target mutual exclusivity, and validate inputs inline matching real screen forms.
+- **Zero-Token Edit Parsers (`inbuilt_update_parsers.py`)**: Routes `"update vehicle ..."`, `"edit implement IMP-0008 ..."`, `"update rate card ..."`, and `"edit customer/driver/loader ..."` straight to `update_vehicle`, `update_implement`, `update_rate_card`, and `update_user` (safely ignoring `status Maintenance` so it never collides with maintenance logs).
+
+---
+
+## 14. Bulk Data Import, Voice Studio Redesign & Verified Test Coverage
+
+- **2-Stage Visual + Vision-AI Catalog Image Selector (`image_selector.py`)**: Downloads candidate HTTPS photos, applies pixel checks + 6-hour `_DEAD_URL_CACHE` (eliminating HTTP 404/watermark/off-topic results), scores contact sheets via Vision AI (`accept_any_json=True` failover), and applies exact variant bonuses (replacing background cutout removal).
+- **Bulk Data Import (`AiExcelImportModal.tsx`, `AiExcelImportService.cs`)**: Supports `.xlsx`, `.csv`, `.tsv`, `.txt`, `.md`, `.log`, `.json`, `.docx`, and selectable-text `.pdf` (max 5 MB, up to 50 rows per confirmation card) with column remapping and standard RBAC confirmation cards.
+- **Theme-Adaptive Voice Studio (`AiVoiceOverlay.tsx`)**: Opaque theme-adaptive backdrop (`rgb(var(--trams-bg))`), sculpted concentric rotating `<svg>` sonic gyro mic core, anchored radial equalizer bars (`<g transform="rotate(... 160 160)">`), mobile-responsive controls, and **neutral placeholders** (no live DB fleet records inside `placeholder=` or try-sample menus).
+- **Developer-Only Governance**: `Usage & Audit` tab visibility restricted to Developer role; login page vehicle showcase images served from `public/` with rotating black SUV cutout.
+- **Verified Build & Test Snapshot (`2027-01-02`)**:
+  - `TRAMSAPI`: `dotnet build` (`0 Warning(s), 0 Error(s)`), `TRAMSAPI.Tests` **`58/58` passed**
+  - `TRAMSAI`: `pytest -q` **`102` passed** (`1` Starlette deprecation warning)
+  - `TRAMSUI`: `tsc --noEmit && tsc --noEmit -p tsconfig.node.json && vite build` (**2,231 modules, 0 errors**)
+- **Deployment Note**: `TRAMSUI` and `TRAMSAI` auto-deploy on push to `main`; `TRAMSAPI` is published manually to activate new backend tools (`update_*`, `gapType`, and `NeedsClarification` chips).
 
 
 
