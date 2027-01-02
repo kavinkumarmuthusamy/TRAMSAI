@@ -239,6 +239,38 @@ _OFF_TOPIC_TOKENS: tuple[str, ...] = (
     "hand_cultivator",
     "saxony",
     "dohna",
+    "headquarters",
+    "corporate building",
+    "factory",
+    "assembly plant",
+    "signboard",
+    "history center",
+    "fortepan",
+    "heritage",
+    "archival",
+    "walk-behind",
+    "walk behind",
+    "motorotary",
+    "moto rotary",
+    "cedrus",
+    "krot",
+    "stamp",
+    "stampsheet",
+    "missile",
+    "fly tipping",
+    "boat trailer",
+    "boat_trailer",
+    "yacht",
+    "camper",
+    "caravan",
+    "bhawan",
+    "world tour",
+    "tumbled over",
+    "accident",
+    "crash",
+    "barefoot",
+    "sari",
+    "gas station",
 )
 
 _GENERIC_NOISE_WORDS: frozenset[str] = frozenset({
@@ -391,15 +423,15 @@ _CANONICAL_IMPLEMENT_RULES: list[tuple[tuple[str, ...], str, str, list[str], lis
         ("spring",),
         "{tyne}tyne spring loaded cultivator white background product",
         "tractor pulling {tyne}tyne spring cultivator in field",
-        ["tine cultivator", "cultivator"],
-        ["cultivator", "spring", "tiller", "tyne", "tine"],
+        ["spring tine cultivator", "field cultivator", "cultivator"],
+        ["cultivator", "spring tine", "field cultivator", "grubber", "tyne", "tine"],
     ),
     (
         ("duck foot", "duckfoot", "rigid", "kalappai", "kalapai", "tyne", "tine", "cultivator"),
         "{tyne}tyne rigid duck foot cultivator white background product",
         "tractor pulling {tyne}tyne cultivator in field",
-        ["tine cultivator", "cultivator"],
-        ["cultivator", "duck foot", "rigid", "tyne", "tine", "kalappai", "tiller"],
+        ["spring tine cultivator", "field cultivator", "cultivator"],
+        ["cultivator", "spring tine", "duck foot", "rigid", "tyne", "tine", "kalappai", "grubber"],
     ),
     (
         ("reversible", "mb plough", "mb plow", "moldboard"),
@@ -433,8 +465,8 @@ _CANONICAL_IMPLEMENT_RULES: list[tuple[tuple[str, ...], str, str, list[str], lis
         ("trailer", "trolley"),
         "hydraulic tipping trailer trolley white background product",
         "tractor pulling hydraulic trailer trolley",
-        ["hydraulic trailer", "tractor trailer"],
-        ["trailer", "trolley", "tipper", "wagon"],
+        ["agricultural tipper trailer", "tipping trailer", "dump trailer"],
+        ["trailer", "trolley", "tipper", "wagon", "agroliner"],
     ),
     (
         ("leveller", "leveler"),
@@ -471,6 +503,7 @@ _IMPLEMENT_WIKIMEDIA_CATEGORIES: list[tuple[tuple[str, ...], list[str]]] = [
     (("spring", "duck foot", "duckfoot", "rigid", "kalappai", "kalapai", "tyne", "tine", "cultivator"), ["Category:Cultivators"]),
     (("disc plough", "disc plow", "reversible", "mb plough", "mb plow", "moldboard", "plough", "plow"), ["Category:Disc ploughs", "Category:Ploughs"]),
     (("harrow",), ["Category:Disk harrows", "Category:Harrows"]),
+    (("trailer", "trolley"), ["Category:Dump trailers"]),
     (("seeder", "seed drill", "planter"), ["Category:Seed drills"]),
     (("sprayer",), ["Category:Sprayers"]),
 ]
@@ -580,12 +613,49 @@ def _extract_relevance_anchors(
     return [w for w in re.findall(r"[a-z0-9]{3,}", fallback) if w not in _GENERIC_NOISE_WORDS]
 
 
+_WRONG_VEHICLE_CLASS_MAP: dict[str, tuple[str, ...]] = {
+    "lorry": ("bus", "best", "coach", "double decker", "olympian", "metrobus", "citybus", "passenger", "viking", "cheetah", "lynx", "panther", "sedan", "hatchback", "motorcycle", "scooter", "rickshaw", "auto"),
+    "truck": ("bus", "best", "coach", "double decker", "olympian", "metrobus", "citybus", "passenger", "viking", "cheetah", "lynx", "panther", "sedan", "hatchback", "motorcycle", "scooter", "rickshaw"),
+    "tipper": ("bus", "best", "coach", "double decker", "olympian", "metrobus", "citybus", "passenger", "viking", "cheetah", "sedan", "hatchback", "motorcycle", "scooter"),
+    "bus": ("truck", "lorry", "tipper", "tractor", "excavator", "harvester", "bulldoz"),
+    "tractor": ("bus", "best", "coach", "lorry", "tipper", "sedan", "hatchback", "suv", "motorcycle", "scooter", "rickshaw"),
+    "car": ("bus", "truck", "lorry", "tipper", "tractor", "excavator", "harvester"),
+    "suv": ("bus", "truck", "lorry", "tipper", "tractor", "excavator", "harvester"),
+}
+
+_STRICT_MODEL_VEHICLE_TYPES: frozenset[str] = frozenset({
+    "car", "suv", "sedan", "hatchback", "van", "mpv", "bike", "motorcycle", "scooter",
+})
+
+
+def _has_wrong_vehicle_class(metadata_text: str, vehicle_type_name: str | None) -> bool:
+    vtype_low = (vehicle_type_name or "").strip().lower()
+    if not vtype_low:
+        return False
+    blocked: tuple[str, ...] = ()
+    for key, bad_terms in _WRONG_VEHICLE_CLASS_MAP.items():
+        if key in vtype_low:
+            blocked = bad_terms
+            break
+    if not blocked:
+        return False
+    norm = re.sub(r"[_\-./,%+]+", " ", (metadata_text or "").lower())
+    for term in blocked:
+        if " " in term:
+            if term in norm:
+                return True
+        elif re.search(rf"\b{re.escape(term)}\b", norm):
+            return True
+    return False
+
+
 def _score_candidate(
     metadata_text: str,
     anchors: list[str],
     asset_kind: str,
     photo_mode: ImplementPhotoMode = "without_vehicle",
     detail_hint: str = "",
+    vehicle_type_name: str = "",
 ) -> int:
     """Return relevance score (> 0 means valid match; higher is better match for brand, subtype, color & mode)."""
     low = (metadata_text or "").lower()
@@ -598,12 +668,16 @@ def _score_candidate(
 
     score = 10
     if asset_kind != "implement":
-        # Boost exact model/brand match on vehicles and prefer actual vehicle shots over unrelated names
+        if _has_wrong_vehicle_class(metadata_text, vehicle_type_name):
+            return 0
+        # Strongly prioritize exact model tokens (e.g., "nexon", "855", "575") over brand-only hits
         b_tokens = [w for w in re.findall(r"[a-z0-9]{3,}", detail_hint.lower()) if w not in _GENERIC_NOISE_WORDS]
         for tok in dict.fromkeys(b_tokens):
             if tok in low:
-                score += 6
-        if any(k in low for k in ("tractor", "lorry", "truck", "harvester", "jcb", "excavator", "tipper")):
+                score += 18 if any(ch.isdigit() for ch in tok) else 8
+        if any(k in low for k in ("tractor", "lorry", "truck", "harvester", "jcb", "excavator", "tipper", "suv", "front view", "ecomet")):
+            score += 6
+        if ".png" in low:
             score += 4
         return score
 
@@ -631,6 +705,8 @@ def _score_candidate(
     for col in colors:
         if re.search(rf"\b{re.escape(col)}\b", low):
             score += 6
+    if "spring" in (detail_hint or "").lower() and any(k in low for k in ("spring tine", "spring-tine", "spring_tine", "spring loaded", "spring cultivator")):
+        score += 10
 
     has_product_cue = sum(1 for h in _STANDALONE_PRODUCT_HINTS if h in low)
     has_action_cue = sum(1 for a in _FIELD_ACTION_SIGNALS if a in low)
@@ -754,12 +830,91 @@ def _build_open_api_queries(
     brand = (brand_name or "").strip()
     model = (model_name or "").strip()
     vtype = (vehicle_type_name or "").strip()
+    if brand and model:
+        combo = model if brand.lower() in model.lower() else f"{brand} {model}"
+        out.append(combo)
     if brand and vtype:
         out.append(f"{brand} {vtype}")
-    if brand and model:
-        out.append(f"{brand} {model}")
     elif vtype and not out:
         out.append(vtype)
+    return list(dict.fromkeys(out))[:3]
+
+
+def _strip_wikimedia_utm(url: str) -> str:
+    if not url or "utm_" not in url:
+        return url
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in _PROXY_ALLOWED_HOSTS:
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    return url
+
+
+def _canonical_image_key(url: str) -> str:
+    """Normalize Wikimedia thumb/original variants & strip tracking query params for true deduplication."""
+    clean = _strip_wikimedia_utm(url).strip()
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    if host in _PROXY_ALLOWED_HOSTS:
+        path = parsed.path
+        m_thumb = re.search(r"/thumb/[^/]+/[^/]+/([^/]+)/\d+px-", path)
+        if m_thumb:
+            return f"wm:{m_thumb.group(1).lower()}"
+        fname = path.rsplit("/", 1)[-1]
+        if fname:
+            return f"wm:{fname.lower()}"
+    return f"{host}{parsed.path}".lower()
+
+
+def _extract_model_core_tokens(model_name: str | None) -> list[str]:
+    if not model_name:
+        return []
+    return [
+        w for w in re.findall(r"[a-z0-9]{3,}", model_name.lower())
+        if w not in _GENERIC_NOISE_WORDS
+    ]
+
+
+def _resolve_wikimedia_prefix_queries(
+    *,
+    asset_kind: str,
+    brand_name: str | None = None,
+    model_name: str | None = None,
+    implement_category: str | None = None,
+    implement_name: str | None = None,
+) -> list[str]:
+    """Zero-CirrusSearch prefixsearch titles for instant, overload-proof Wikimedia results."""
+    if asset_kind == "implement":
+        combined = f"{implement_category or ''} {implement_name or ''}".lower()
+        if any(k in combined for k in ("rotavator", "rotator", "rotary tiller", "rototiller")):
+            return ["File:Shaktiman", "File:Rotary tiller", "File:Rotavator"]
+        if any(k in combined for k in ("spring", "kalappai", "kalapai", "cultivator", "tyne", "tine")):
+            return ["File:Spring tine", "File:Field cultivator"]
+        if "harrow" in combined:
+            return ["File:Disc harrow", "File:Disk harrow"]
+        if any(k in combined for k in ("plough", "plow")):
+            return ["File:Disc plough", "File:Tractor plough"]
+        if any(k in combined for k in ("trailer", "trolley")):
+            return ["File:Agricultural tipper", "File:Tipper trailer"]
+        if any(k in combined for k in ("seeder", "seed drill", "planter")):
+            return ["File:Seed drill"]
+        if "sprayer" in combined:
+            return ["File:Boom sprayer"]
+        return []
+
+    out: list[str] = []
+    brand = (brand_name or "").strip()
+    model = (model_name or "").strip()
+    if brand and model:
+        combo = model if brand.lower() in model.lower() else f"{brand} {model}"
+        out.append(f"File:{combo}")
+        # Strip trailing edition tokens like "EV", "DI", "FE", "BS6" to also match base page images
+        base_model = re.sub(r"\s+(?:ev|di|fe|bs6|bs4|plus|max|pro)$", "", model, flags=re.IGNORECASE).strip()
+        if base_model and base_model.lower() != model.lower():
+            base_combo = base_model if brand.lower() in base_model.lower() else f"{brand} {base_model}"
+            out.append(f"File:{base_combo}")
+    elif brand:
+        out.append(f"File:{brand}")
     return list(dict.fromkeys(out))[:2]
 
 
@@ -767,11 +922,12 @@ def _resolve_wikimedia_categories(
     *,
     asset_kind: str,
     brand_name: str | None = None,
+    model_name: str | None = None,
     vehicle_type_name: str | None = None,
     implement_category: str | None = None,
     implement_name: str | None = None,
 ) -> list[str]:
-    """Map known machinery/tractor brands to Wikimedia Commons categories (zero CirrusSearch errors)."""
+    """Map known machinery/tractor brands & dynamic model categories to Wikimedia Commons (zero CirrusSearch errors)."""
     if asset_kind == "implement":
         combined = f"{implement_category or ''} {implement_name or ''}".lower()
         for keys, cats in _IMPLEMENT_WIKIMEDIA_CATEGORIES:
@@ -779,13 +935,153 @@ def _resolve_wikimedia_categories(
                 return cats[:2]
         return []
 
-    brand_low = (brand_name or "").lower()
+    cats: list[str] = []
+    brand = (brand_name or "").strip()
+    model = (model_name or "").strip()
+    brand_low = brand.lower()
     vtype_low = (vehicle_type_name or "").lower()
-    if not vtype_low or "tractor" in vtype_low:
+
+    if brand and model:
+        base_model = re.sub(r"\s+(?:ev|di|fe|bs6|bs4|plus|max|pro)$", "", model, flags=re.IGNORECASE).strip()
+        if base_model:
+            cats.append(f"Category:{brand} {base_model}" if brand_low not in base_model.lower() else f"Category:{base_model}")
+
+    if vtype_low in {"lorry", "truck", "tipper"} and brand:
+        cats.append(f"Category:{brand} trucks")
+    elif not vtype_low or "tractor" in vtype_low:
         for key, cat in _VEHICLE_BRAND_WIKIMEDIA_CATEGORIES.items():
             if key in brand_low:
-                return [cat]
-    return []
+                cats.append(cat)
+    return list(dict.fromkeys(cats))[:2]
+
+
+async def _fetch_wikimedia_prefix_images(
+    client: httpx.AsyncClient,
+    prefix: str,
+    anchors: list[str],
+    asset_kind: str,
+    photo_mode: ImplementPhotoMode,
+    detail_hint: str = "",
+    vehicle_type_name: str = "",
+) -> list[tuple[int, str]]:
+    """Use Commons prefixsearch (no CirrusSearch overload) to resolve real raster file URLs."""
+    try:
+        resp = await client.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "prefixsearch",
+                "gpsnamespace": 6,
+                "gpssearch": prefix,
+                "gpslimit": 12,
+                "prop": "imageinfo",
+                "iiprop": "url|mime|size",
+                "iiurlwidth": 960,
+                "format": "json",
+            },
+        )
+        if resp.status_code != 200:
+            return []
+        pages = ((resp.json() or {}).get("query") or {}).get("pages") or {}
+        scored: list[tuple[int, str]] = []
+        for page in pages.values():
+            title = str(page.get("title") or "")
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            mime = str(info.get("mime") or "").lower()
+            if mime not in {"image/jpeg", "image/png", "image/webp"}:
+                continue
+            if int(info.get("width") or 0) < 320 or int(info.get("height") or 0) < 220:
+                continue
+            candidate = _strip_wikimedia_utm(str(info.get("thumburl") or info.get("url") or ""))
+            if not is_clean_catalog_image_url(candidate):
+                continue
+            sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name)
+            if sc > 0:
+                scored.append((sc + 10, candidate))
+        return scored
+    except Exception:
+        return []
+
+
+async def _fetch_wikipedia_exact_images(
+    client: httpx.AsyncClient,
+    page_title: str,
+    anchors: list[str],
+    asset_kind: str,
+    photo_mode: ImplementPhotoMode,
+    detail_hint: str = "",
+    vehicle_type_name: str = "",
+) -> list[tuple[int, str]]:
+    """Fetch embedded raster images from the exact English Wikipedia article (zero CirrusSearch)."""
+    try:
+        resp = await client.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "titles": page_title,
+                "redirects": 1,
+                "prop": "images",
+                "imlimit": 10,
+                "format": "json",
+            },
+        )
+        if resp.status_code != 200:
+            return []
+        pages = ((resp.json() or {}).get("query") or {}).get("pages") or {}
+        file_titles: list[str] = []
+        for page in pages.values():
+            if "missing" in page:
+                continue
+            for img in page.get("images") or []:
+                t = str(img.get("title") or "")
+                low_t = t.lower()
+                if not low_t.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    continue
+                if any(bad in low_t for bad in ("logo", "icon", "commons-", "ambox", "edit-clear", "question", "flag")):
+                    continue
+                if _score_candidate(t, anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name) > 0:
+                    file_titles.append(t)
+        if not file_titles:
+            return []
+
+        info_resp = await client.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "titles": "|".join(dict.fromkeys(file_titles[:8])),
+                "prop": "imageinfo",
+                "iiprop": "url|mime|size",
+                "iiurlwidth": 960,
+                "format": "json",
+            },
+        )
+        if info_resp.status_code != 200:
+            return []
+        c_pages = ((info_resp.json() or {}).get("query") or {}).get("pages") or {}
+        scored: list[tuple[int, str]] = []
+        for page in c_pages.values():
+            title = str(page.get("title") or "")
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            mime = str(info.get("mime") or "").lower()
+            if mime not in {"image/jpeg", "image/png", "image/webp"}:
+                continue
+            if int(info.get("width") or 0) < 320 or int(info.get("height") or 0) < 220:
+                continue
+            candidate = _strip_wikimedia_utm(str(info.get("thumburl") or info.get("url") or ""))
+            if not is_clean_catalog_image_url(candidate):
+                continue
+            sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name)
+            if sc > 0:
+                scored.append((sc + 14, candidate))
+        return scored
+    except Exception:
+        return []
 
 
 # --- Optional official key-gated search APIs (exact IndiaMART / manufacturer product shots) ---
@@ -897,6 +1193,7 @@ async def _fetch_openverse_images(
     asset_kind: str,
     photo_mode: ImplementPhotoMode,
     detail_hint: str = "",
+    vehicle_type_name: str = "",
 ) -> list[tuple[int, str]]:
     global _OPENVERSE_COOLDOWN_UNTIL
     if time.monotonic() < _OPENVERSE_COOLDOWN_UNTIL:
@@ -918,7 +1215,7 @@ async def _fetch_openverse_images(
             if not is_clean_catalog_image_url(url):
                 continue
             meta_text = f"{item.get('title') or ''} {item.get('source') or ''} {url}"
-            sc = _score_candidate(meta_text, anchors, asset_kind, photo_mode, detail_hint)
+            sc = _score_candidate(meta_text, anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name)
             if sc > 0:
                 scored.append((sc, url))
         return scored
@@ -933,6 +1230,7 @@ async def _fetch_wikimedia_commons_images(
     asset_kind: str,
     photo_mode: ImplementPhotoMode,
     detail_hint: str = "",
+    vehicle_type_name: str = "",
 ) -> list[tuple[int, str]]:
     gsr_q = query if "filetype:" in query else f"{query} filetype:bitmap"
     params = {
@@ -974,7 +1272,7 @@ async def _fetch_wikimedia_commons_images(
             candidate = str(info.get("thumburl") or info.get("url") or "")
             if not is_clean_catalog_image_url(candidate):
                 continue
-            sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint)
+            sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name)
             if sc > 0:
                 scored.append((sc, candidate))
         return scored
@@ -989,6 +1287,7 @@ async def _fetch_wikimedia_category_images(
     asset_kind: str,
     photo_mode: ImplementPhotoMode,
     detail_hint: str = "",
+    vehicle_type_name: str = "",
 ) -> list[tuple[int, str]]:
     """Fetch curated photos directly from a Wikimedia Commons category without CirrusSearch."""
     try:
@@ -1024,7 +1323,7 @@ async def _fetch_wikimedia_category_images(
             candidate = str(info.get("thumburl") or info.get("url") or "")
             if not is_clean_catalog_image_url(candidate):
                 continue
-            sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint)
+            sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name)
             if sc > 0:
                 scored.append((sc + 2, candidate))
         return scored
@@ -1039,6 +1338,7 @@ async def _fetch_wikipedia_page_images(
     asset_kind: str,
     photo_mode: ImplementPhotoMode,
     detail_hint: str = "",
+    vehicle_type_name: str = "",
 ) -> list[tuple[int, str]]:
     try:
         resp = await client.get(
@@ -1060,13 +1360,13 @@ async def _fetch_wikipedia_page_images(
         scored: list[tuple[int, str]] = []
         for page in pages.values():
             title = str(page.get("title") or "")
-            if _score_candidate(title, anchors, asset_kind, photo_mode, detail_hint) <= 0:
+            if _score_candidate(title, anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name) <= 0:
                 continue
             thumb = (page.get("thumbnail") or {}).get("source")
             orig = (page.get("original") or {}).get("source")
             for candidate in (thumb, orig):
                 if is_clean_catalog_image_url(candidate):
-                    sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint)
+                    sc = _score_candidate(f"{title} {candidate}", anchors, asset_kind, photo_mode, detail_hint, vehicle_type_name)
                     if sc > 0:
                         scored.append((sc, str(candidate)))
                         break
@@ -1168,52 +1468,89 @@ async def search_catalog_images(
                 if google_key and google_cx:
                     tasks.append(_fetch_google_cse_images(client, google_key, google_cx, best_paid_q, anchors, asset_kind, photo_mode, combined_detail))
 
-            # 2. Always-available official zero-key APIs (Openverse + Wikimedia Commons Search/Categories + Wikipedia)
+            # 2. Always-available official zero-key APIs (Openverse + zero-overload Wikimedia prefix/category/exact-wiki + Search)
+            vtype_str = (vehicle_type_name or "").strip()
             primary_open = open_queries[0] if open_queries else (paid_queries[0] if paid_queries else "")
             if primary_open:
-                tasks.append(_fetch_openverse_images(client, primary_open, anchors, asset_kind, photo_mode, combined_detail))
-                tasks.append(_fetch_wikimedia_commons_images(client, primary_open, anchors, asset_kind, photo_mode, combined_detail))
-                tasks.append(_fetch_wikipedia_page_images(client, primary_open, anchors, asset_kind, photo_mode, combined_detail))
+                tasks.append(_fetch_openverse_images(client, primary_open, anchors, asset_kind, photo_mode, combined_detail, vtype_str))
+                tasks.append(_fetch_wikimedia_commons_images(client, primary_open, anchors, asset_kind, photo_mode, combined_detail, vtype_str))
+                tasks.append(_fetch_wikipedia_page_images(client, primary_open, anchors, asset_kind, photo_mode, combined_detail, vtype_str))
+
+            if asset_kind != "implement" and brand_name and model_name:
+                wiki_title = model_name.strip() if brand_name.lower() in model_name.lower() else f"{brand_name.strip()} {model_name.strip()}"
+                tasks.append(_fetch_wikipedia_exact_images(client, wiki_title, anchors, asset_kind, photo_mode, combined_detail, vtype_str))
+
+            for pref in _resolve_wikimedia_prefix_queries(
+                asset_kind=asset_kind,
+                brand_name=brand_name,
+                model_name=model_name,
+                implement_category=implement_category,
+                implement_name=implement_name,
+            ):
+                tasks.append(_fetch_wikimedia_prefix_images(client, pref, anchors, asset_kind, photo_mode, combined_detail, vtype_str))
 
             wm_categories = _resolve_wikimedia_categories(
                 asset_kind=asset_kind,
                 brand_name=brand_name,
+                model_name=model_name,
                 vehicle_type_name=vehicle_type_name,
                 implement_category=implement_category,
                 implement_name=implement_name,
             )
             for cat in wm_categories:
-                tasks.append(_fetch_wikimedia_category_images(client, cat, anchors, asset_kind, photo_mode, combined_detail))
+                tasks.append(_fetch_wikimedia_category_images(client, cat, anchors, asset_kind, photo_mode, combined_detail, vtype_str))
 
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             all_scored: list[tuple[int, str]] = []
             for bucket in results:
                 if isinstance(bucket, list):
-                    all_scored.extend(bucket)
+                    all_scored.extend((sc, _strip_wikimedia_utm(u)) for sc, u in bucket)
 
-            # Secondary Wikimedia title/synonym pass when fewer than limit candidates matched
-            if len(all_scored) < limit:
+            # Secondary Wikimedia title/synonym pass when fewer than limit unique candidates matched
+            uniq_count = len({_canonical_image_key(u) for _, u in all_scored})
+            if uniq_count < limit:
                 extra_wm_queries = list(open_queries[1:3])
                 if asset_kind == "implement" and any(k in combined_detail.lower() for k in ("rotavator", "rotator", "rotary tiller")):
                     extra_wm_queries.insert(0, "intitle:rotavator")
                 if extra_wm_queries:
                     extra_tasks = [
-                        _fetch_wikimedia_commons_images(client, oq, anchors, asset_kind, photo_mode, combined_detail)
+                        _fetch_wikimedia_commons_images(client, oq, anchors, asset_kind, photo_mode, combined_detail, vtype_str)
                         for oq in dict.fromkeys(extra_wm_queries)
                     ]
                     extra_res = await asyncio.gather(*extra_tasks, return_exceptions=True)
                     for b in extra_res:
                         if isinstance(b, list):
-                            all_scored.extend(b)
+                            all_scored.extend((sc, _strip_wikimedia_utm(u)) for sc, u in b)
+
+            # Two-tier vehicle model matching:
+            # - Exact model matches always rank first.
+            # - For passenger vehicles (car/suv/bike/etc.), keep strict model-only matches when any exist.
+            # - For farm/commercial machinery (tractor/lorry/truck/etc.), fill remaining slots with same-brand siblings.
+            model_tokens = _extract_model_core_tokens(model_name) if asset_kind != "implement" else []
+            vtype_low = vtype_str.lower()
+            is_strict_model_type = any(st in vtype_low for st in _STRICT_MODEL_VEHICLE_TYPES)
+            if model_tokens:
+                model_matched = [pair for pair in all_scored if any(mt in pair[1].lower() for mt in model_tokens)]
+                if model_matched:
+                    if is_strict_model_type:
+                        all_scored = model_matched
+                    else:
+                        model_set = {_canonical_image_key(u) for _, u in model_matched}
+                        all_scored = [
+                            (sc + 1000 if _canonical_image_key(u) in model_set else sc, u)
+                            for sc, u in all_scored
+                        ]
 
             all_scored.sort(key=lambda pair: pair[0], reverse=True)
             ordered: list[str] = []
-            seen: set[str] = set()
-            for _, url in all_scored:
-                if url not in seen and is_clean_catalog_image_url(url):
-                    seen.add(url)
-                    ordered.append(url)
+            seen_keys: set[str] = set()
+            for _, raw_url in all_scored:
+                clean_url = _strip_wikimedia_utm(raw_url)
+                ckey = _canonical_image_key(clean_url)
+                if ckey not in seen_keys and is_clean_catalog_image_url(clean_url):
+                    seen_keys.add(ckey)
+                    ordered.append(clean_url)
                     if len(ordered) >= max(1, limit):
                         break
 

@@ -742,3 +742,154 @@ def test_signed_wikimedia_proxy_wraps_validates_signature_and_blocks_ssrf(monkey
 
     # Reset proxy base URL so other tests stay isolated
     mod.configure_catalog_image_proxy("", "")
+
+
+def test_canonical_dedupe_strips_utm_and_collapses_thumb_with_original() -> None:
+    from app.services.internet_image_search import _canonical_image_key, _strip_wikimedia_utm
+
+    orig = "https://upload.wikimedia.org/wikipedia/commons/4/44/Swaraj-855-FE1669626848.png?utm_source=openverse"
+    thumb = "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Swaraj-855-FE1669626848.png/960px-Swaraj-855-FE1669626848.png"
+    assert _strip_wikimedia_utm(orig) == "https://upload.wikimedia.org/wikipedia/commons/4/44/Swaraj-855-FE1669626848.png"
+    assert _canonical_image_key(orig) == _canonical_image_key(thumb)
+
+
+def test_wrong_vehicle_class_and_off_topic_implement_filtering() -> None:
+    from app.services.internet_image_search import _has_wrong_vehicle_class, _score_candidate
+
+    assert _has_wrong_vehicle_class("File:Ashok_Leyland_BEST.jpg", "Lorry")
+    assert not _has_wrong_vehicle_class("File:Ashok_Leyland_Ecomet_912.jpg", "Lorry")
+    assert _has_wrong_vehicle_class("File:Ashok_Leyland_Tipper_Truck.jpg", "Car")
+    assert _score_candidate("File:Ashok_Leyland_BEST.jpg", ["ashok", "leyland"], "vehicle", "without_vehicle", "Ashok Leyland", "Lorry") == 0
+    assert _score_candidate("File:Ashok_Leyland_Factory.JPG", ["ashok", "leyland"], "vehicle", "without_vehicle", "Ashok Leyland", "Lorry") == 0
+    assert _score_candidate("File:Ashok_Leyland_Ecomet_912.jpg", ["ashok", "leyland"], "vehicle", "without_vehicle", "Ashok Leyland", "Lorry") > 0
+
+    # Walk-behind tiller must not hijack Spring Cultivator / Kalappai; headquarters/boat trailer must not hijack Trailer
+    cultivator_anchors = ["cultivator", "spring tine", "field cultivator", "grubber", "tyne", "tine"]
+    assert _score_candidate("File:HondaTiller.jpg", cultivator_anchors, "implement", "without_vehicle", "Spring Cultivator") == 0
+    assert _score_candidate("File:Spring_tine_cultivator.jpg", cultivator_anchors, "implement", "without_vehicle", "Spring Cultivator") > _score_candidate(
+        "File:Field_cultivator.jpg", cultivator_anchors, "implement", "without_vehicle", "Spring Cultivator"
+    )
+    trailer_anchors = ["trailer", "trolley", "tipper", "wagon", "agroliner"]
+    assert _score_candidate("File:TIIGER_SD_India_Headquarters.jpg", trailer_anchors, "implement", "without_vehicle", "Trailer") == 0
+    assert _score_candidate("File:Boat_Trailer_Empty.jpg", trailer_anchors, "implement", "without_vehicle", "Trailer") == 0
+    assert _score_candidate("File:Dump_trailer_with_rock_cargo.jpg", trailer_anchors, "implement", "without_vehicle", "Trailer") > 0
+
+    # Archive/museum B&W photos and handheld/walk-behind tillers must be filtered out
+    seeder_anchors = ["seeder", "seed drill", "planter"]
+    assert _score_candidate("File:Agriculture,_tractor,_seeder_Fortepan_51254.jpg", seeder_anchors, "implement", "without_vehicle", "Seed Drill") == 0
+    assert _score_candidate("File:Seed_Drill_Penn_Farm_History_Center_Texas_2025.jpg", seeder_anchors, "implement", "without_vehicle", "Seed Drill") == 0
+    rotavator_anchors = ["rotavator", "rotary tiller", "rototiller", "tiller"]
+    assert _score_candidate("File:MotoRotaryTillerKrot.jpg", rotavator_anchors, "implement", "with_vehicle", "Rotavator") == 0
+    assert _score_candidate("File:Shaktiman_Hydraulic_Side_Shift_Rotary_Tiller.png", rotavator_anchors, "implement", "without_vehicle", "Rotavator") > 0
+
+
+def test_car_model_strict_filtering_and_zero_cirrus_wikipedia_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import internet_image_search as mod
+
+    mod._SEARCH_CACHE.clear()
+    mod._OPENVERSE_COOLDOWN_UNTIL = 0.0
+
+    class FakeResp:
+        def __init__(self, status_code: int, json_data: dict | None = None):
+            self.status_code = status_code
+            self._json_data = json_data or {}
+
+        def json(self):
+            return self._json_data
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url: str, params=None, headers=None):
+            params = params or {}
+            if "api.openverse.org" in url:
+                return FakeResp(
+                    200,
+                    {
+                        "results": [
+                            {"title": "2009 Tata Indica hatchback", "url": "https://live.staticflickr.com/100/tata_indica_2009.jpg"},
+                        ]
+                    },
+                )
+            if "en.wikipedia.org" in url and params.get("prop") == "images":
+                return FakeResp(
+                    200,
+                    {
+                        "query": {
+                            "pages": {
+                                "1": {
+                                    "title": "Tata Nexon",
+                                    "images": [
+                                        {"title": "File:2020 Tata Nexon EV (India) front view.png"},
+                                    ],
+                                }
+                            }
+                        }
+                    },
+                )
+            if "commons.wikimedia.org" in url and params.get("titles"):
+                return FakeResp(
+                    200,
+                    {
+                        "query": {
+                            "pages": {
+                                "1": {
+                                    "title": "File:2020 Tata Nexon EV (India) front view.png",
+                                    "imageinfo": [
+                                        {
+                                            "mime": "image/png",
+                                            "width": 1200,
+                                            "height": 800,
+                                            "thumburl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ea/2020_Tata_Nexon_EV_%28India%29_front_view.png/960px-2020_Tata_Nexon_EV_%28India%29_front_view.png",
+                                        }
+                                    ],
+                                }
+                            }
+                        }
+                    },
+                )
+            if "commons.wikimedia.org" in url and params.get("generator") == "prefixsearch":
+                return FakeResp(
+                    200,
+                    {
+                        "query": {
+                            "pages": {
+                                "2": {
+                                    "title": "File:2020 Tata Nexon EV (India) front view.png",
+                                    "imageinfo": [
+                                        {
+                                            "mime": "image/png",
+                                            "width": 1200,
+                                            "height": 800,
+                                            "url": "https://upload.wikimedia.org/wikipedia/commons/e/ea/2020_Tata_Nexon_EV_%28India%29_front_view.png?utm_source=test",
+                                        }
+                                    ],
+                                }
+                            }
+                        }
+                    },
+                )
+            return FakeResp(200, {"query": {"pages": {}}})
+
+    monkeypatch.setattr("app.services.internet_image_search.httpx.AsyncClient", FakeAsyncClient)
+
+    urls = asyncio.run(
+        search_catalog_images(
+            asset_kind="vehicle",
+            brand_name="Tata",
+            model_name="Nexon EV",
+            vehicle_type_name="Car",
+            limit=4,
+        )
+    )
+    assert len(urls) == 1
+    assert "Nexon_EV" in urls[0]
+    assert "utm_source=" not in urls[0]
+    assert not any("indica" in u.lower() for u in urls)
