@@ -13,7 +13,7 @@ from app.ocr.rto_decoder import decode_indian_plate, normalize_fuel_combination
 from app.providers.registry import ProviderRegistry
 from app.schemas import AiAssetEnrichRequest, AiAssetEnrichResponse, AiUsageMetrics
 from app.security import sanitize_and_detect_injection
-from app.services.internet_image_search import search_catalog_images
+from app.services.image_selector import ImageSelectionResult, extract_color_hint, select_best_catalog_images
 from app.services.open_data_apis import (
     decode_vin_open_api,
     extract_vin_candidate,
@@ -296,14 +296,18 @@ async def enrich_asset_specs(
         else (final_impl_name or final_impl_cat or "").strip()
     )
 
-    async def _empty_list() -> list[str]:
-        return []
+    async def _empty_selection() -> ImageSelectionResult:
+        return ImageSelectionResult()
 
     async def _empty_none() -> None:
         return None
 
+    rich_detail = " ".join(p for p in [req.query, final_impl_name, final_impl_cat, final_desc] if p).strip() or None
+    color_hint = extract_color_hint(f"{req.query or ''} {final_desc or ''} {final_impl_name or ''}")
+
+    # Only spend 1 Vision-AI contact-sheet call when use_multi_ai is true (quick Find buttons stay 0-token CV ranked unless requested)
     img_task = (
-        search_catalog_images(
+        select_best_catalog_images(
             asset_kind=asset_kind,
             brand_name=final_brand,
             model_name=final_model,
@@ -311,31 +315,41 @@ async def enrich_asset_specs(
             vehicle_category_name=final_cat,
             implement_category=final_impl_cat,
             implement_name=final_impl_name,
-            detail_hint=req.query or final_desc or None,
+            detail_hint=rich_detail,
+            color_hint=color_hint,
             photo_mode="without_vehicle",
             limit=4,
+            pool_limit=8,
+            registry=registry if req.use_multi_ai else None,
+            verify_with_ai=bool(req.use_multi_ai),
         )
         if settings.enable_internet_catalog_images
-        else _empty_list()
+        else _empty_selection()
     )
     img_with_veh_task = (
-        search_catalog_images(
+        select_best_catalog_images(
             asset_kind="implement",
             implement_category=final_impl_cat,
             implement_name=final_impl_name,
-            detail_hint=req.query or final_desc or None,
+            detail_hint=rich_detail,
+            color_hint=color_hint,
             photo_mode="with_vehicle",
             limit=4,
+            pool_limit=8,
+            registry=None,
+            verify_with_ai=False,
         )
         if settings.enable_internet_catalog_images and asset_kind == "implement"
-        else _empty_list()
+        else _empty_selection()
     )
     wiki_task = (
         fetch_wiki_knowledge_summary(wiki_topic)
         if getattr(settings, "enable_open_data_apis", True) and len(wiki_topic) >= 3
         else _empty_none()
     )
-    catalog_candidates, catalog_with_veh_candidates, wiki_data = await asyncio.gather(img_task, img_with_veh_task, wiki_task)
+    img_sel, img_with_veh_sel, wiki_data = await asyncio.gather(img_task, img_with_veh_task, wiki_task)
+    catalog_candidates = img_sel.urls
+    catalog_with_veh_candidates = img_with_veh_sel.urls
     if isinstance(wiki_data, dict) and wiki_data.get("summary"):
         knowledge_summary = str(wiki_data["summary"])[:320]
         if "wikipedia" not in contributing:
@@ -384,6 +398,8 @@ async def enrich_asset_specs(
         catalog_image_url=catalog_candidates[0] if catalog_candidates else None,
         catalog_image_candidates=catalog_candidates,
         catalog_with_vehicle_candidates=catalog_with_veh_candidates,
+        catalog_verified_by_ai=bool(img_sel.verified_by_ai),
+        image_selection_summary=img_sel.selection_summary,
         vin_decoded=vin_decoded_specs,
         knowledge_summary=knowledge_summary,
         fallback_notice=fallback_notice,

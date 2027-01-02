@@ -223,11 +223,24 @@ def parse_trams_ocr_text(
     )
 
     # Meter reading (avoid mistaking TRIP A/B, RPM, or battery voltage for total cumulative Hours/ODO)
+    # Normalize common LCD glare OCR glitches strictly before hour suffixes (e.g. '911O.5 HOURS', '1 732.5 HRS')
+    cleaned_for_hrs = re.sub(r"\b(?:rpm\s*(?:x\s*100)?|trip\s*[ab]?|batt(?:ery)?)\s*[:=-]?\s*\d[\d,]*(?:\.\d+)?\s*v?", " ", text, flags=re.IGNORECASE)
+    cleaned_for_hrs = re.sub(r"\b\d+(?:\.\d+)?\s*v\b", " ", cleaned_for_hrs, flags=re.IGNORECASE)
+    cleaned_for_hrs = re.sub(
+        r"(?<![A-Za-z])(\d)\s+(\d{3,4}(?:\.\d+)?)\s*(?=(?:hrs?|hours?)\b)",
+        r"\1\2 ",
+        cleaned_for_hrs,
+        flags=re.IGNORECASE,
+    )
+    cleaned_for_hrs = re.sub(
+        r"(?<![A-Za-z])([0-9OIS]+(?:\.[0-9OIS]+)?)(?=\s*(?:hrs?|hours?)\b)",
+        lambda m: m.group(1).upper().replace("O", "0").replace("I", "1").replace("S", "5"),
+        cleaned_for_hrs,
+        flags=re.IGNORECASE,
+    )
     reading_val: float | None = None
     unit: str | None = None
     meter_type = "unknown"
-
-    cleaned_for_hrs = re.sub(r"\b(?:rpm|trip\s*[ab]?)\s*[:=-]?\s*\d[\d,]*(?:\.\d+)?", " ", text, flags=re.IGNORECASE)
     hrs_matches = list(
         re.finditer(
             r"(\d[\d,]*(?:\.\d+)?)\s*(?:hrs?|hours?)\b|(?:total\s*hours?|hour\s*meter|hrs?|hm)\s*[:=-]?\s*(\d[\d,]*(?:\.\d+)?)",

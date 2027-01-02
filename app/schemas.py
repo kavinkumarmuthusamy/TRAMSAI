@@ -191,6 +191,8 @@ class AiMeterExtractionResponse(BaseModel):
     catalog_image_url: str | None = None
     catalog_image_candidates: list[str] = Field(default_factory=list)
     catalog_with_vehicle_candidates: list[str] = Field(default_factory=list)
+    catalog_verified_by_ai: bool = False
+    image_selection_summary: str | None = None
     detected_items: list[AiDetectedImplementItem] = Field(default_factory=list)
     bill_amount: float | None = None
     subtotal_amount: float | None = None
@@ -278,6 +280,8 @@ class AiAssetEnrichResponse(BaseModel):
     catalog_image_url: str | None = None
     catalog_image_candidates: list[str] = Field(default_factory=list)
     catalog_with_vehicle_candidates: list[str] = Field(default_factory=list)
+    catalog_verified_by_ai: bool = False
+    image_selection_summary: str | None = None
     vin_decoded: dict[str, str] | None = None
     knowledge_summary: str | None = None
     fallback_notice: str | None = None

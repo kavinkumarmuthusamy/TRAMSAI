@@ -234,6 +234,59 @@ def normalize_fuel_combination(
     return None
 
 
+_DIGIT_CONFUSABLES: dict[str, str] = {
+    "O": "0",
+    "Q": "0",
+    "D": "0",
+    "I": "1",
+    "L": "1",
+    "Z": "2",
+    "S": "5",
+    "G": "6",
+    "B": "8",
+}
+
+
+def fix_indian_plate_ocr_confusables(raw_plate: str | None) -> str | None:
+    """Fix glare/blur OCR letter-digit confusables strictly inside numeric slots of Indian plates."""
+    if not raw_plate:
+        return None
+    compact = re.sub(r"[\s\-._]+", "", raw_plate.strip().upper())
+    if len(compact) < 6 or len(compact) > 12:
+        return compact or None
+
+    # Bharat series: YYBH####XX
+    if len(compact) in {9, 10} and compact[2:4] == "BH":
+        yr = "".join(_DIGIT_CONFUSABLES.get(c, c) for c in compact[:2])
+        num = "".join(_DIGIT_CONFUSABLES.get(c, c) for c in compact[4:8])
+        tail = compact[8:]
+        if yr.isdigit() and num.isdigit() and tail.isalpha():
+            return f"{yr}BH{num}{tail}"
+
+    # Clipped partial plate missing state letters (e.g. '3G AP 437S' -> '36AP4375')
+    if compact[0].isdigit() or (compact[0] in _DIGIT_CONFUSABLES and compact[1].isdigit()):
+        m_part = re.fullmatch(r"([0-9A-Z]{2})([A-Z]{1,3})([0-9A-Z]{3,4})", compact)
+        if m_part:
+            d = "".join(_DIGIT_CONFUSABLES.get(c, c) for c in m_part.group(1))
+            mid = m_part.group(2)
+            tail = "".join(_DIGIT_CONFUSABLES.get(c, c) for c in m_part.group(3))
+            if d.isdigit() and mid.isalpha() and tail.isdigit():
+                return f"{d}{mid}{tail}"
+
+    # Standard plate: SS DD [L..] NNNN (only coerce digits in district + final number blocks)
+    if len(compact) >= 8 and compact[:2].isalpha():
+        st = compact[:2]
+        rest = compact[2:]
+        m_std = re.fullmatch(r"([0-9OQDILSGBZ]{1,2})([A-Z]{0,3})([0-9OQDILSGBZ]{3,4})", rest)
+        if m_std:
+            dist = "".join(_DIGIT_CONFUSABLES.get(c, c) for c in m_std.group(1))
+            series = m_std.group(2)
+            num = "".join(_DIGIT_CONFUSABLES.get(c, c) for c in m_std.group(3))
+            if dist.isdigit() and num.isdigit():
+                return f"{st}{dist}{series}{num}"
+    return compact
+
+
 def decode_indian_plate(
     raw_plate: str | None,
     plate_color: str | None = None,
@@ -249,7 +302,7 @@ def decode_indian_plate(
     if color not in _PLATE_COLORS:
         color = "unknown"
 
-    compact = re.sub(r"[\s-]+", "", (raw_plate or "").strip().upper())
+    compact = fix_indian_plate_ocr_confusables(raw_plate) or ""
     res: dict[str, Any] = {
         "clean_plate": compact or None,
         "is_complete_plate": False,

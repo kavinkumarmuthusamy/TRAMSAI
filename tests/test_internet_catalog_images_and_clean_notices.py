@@ -290,13 +290,20 @@ def test_multi_ai_suppresses_raw_quota_errors_when_gemini_succeeds(monkeypatch: 
         ),
     }
 
-    async def fake_search(**kwargs):
-        return [
-            "https://catalog.example.com/swaraj-855-fe.jpg",
-            "https://catalog.example.com/swaraj-855-side.jpg",
-        ]
+    from app.services.image_selector import ImageSelectionResult
 
-    monkeypatch.setattr("app.services.asset_enricher.search_catalog_images", fake_search)
+    async def fake_select(**kwargs):
+        return ImageSelectionResult(
+            urls=[
+                "https://catalog.example.com/swaraj-855-fe.jpg",
+                "https://catalog.example.com/swaraj-855-side.jpg",
+            ],
+            best_url="https://catalog.example.com/swaraj-855-fe.jpg",
+            verified_by_ai=True,
+            selection_summary="AI-verified #1 studio shot",
+        )
+
+    monkeypatch.setattr("app.services.asset_enricher.select_best_catalog_images", fake_select)
 
     res = asyncio.run(
         enrich_asset_specs(

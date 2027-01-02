@@ -22,7 +22,7 @@ from app.schemas import (
 )
 from app.security import sanitize_and_detect_injection
 from app.services.asset_enricher import enrich_asset_specs
-from app.services.internet_image_search import search_catalog_images
+from app.services.image_selector import extract_color_hint, select_best_catalog_images
 
 _ALLOWED_MIMES: frozenset[str] = frozenset({"image/jpeg", "image/jpg", "image/png", "image/webp"})
 
@@ -79,13 +79,21 @@ Return ONLY valid JSON with these exact keys:
 
 CRITICAL DOMAIN TRAINING RULES:
 - VEHICLE VS IMPLEMENT VS METER:
-  * If photos show a TRACTOR / LORRY / JCB / HARVESTER (with or without plate/meter closeups), set meter_type="vehicle", detected_asset_kind="vehicle". If a close-up hour meter photo is included alongside the tractor, ALSO extract reading_value (Hours) and unit="Hours"!
-  * If photos show detached attachment(s) / implement(s) (Rotavator, 3-tyne/5-tyne Kalappai plough, Spring Cultivator, Tractor Trailer / Private Carrier, Leveller, Disc Plough), set meter_type="implement", detected_asset_kind="implement", implement_category_hint, implement_name_hint, vehicle_type_hint="Tractor". VERY IMPORTANT: If 2 or 3 uploaded photos show DIFFERENT distinct implements (e.g. photo 0 = 3-Tyne Kalappai, photo 1 = SV Gear Drive Rotavator, photo 2 = Spring Cultivator), populate `detected_items` with ONE entry per distinct implement using its matching `image_index` (0, 1, or 2) and `default_count: 1`!
+  * If photos show a TRACTOR / LORRY / JCB / HARVESTER (with or without plate/meter closeups, OR with a trailer/carrier partially visible behind the tractor in the background), set meter_type="vehicle", detected_asset_kind="vehicle". If a close-up hour meter photo is included alongside the tractor, ALSO extract reading_value (Hours) and unit="Hours"!
+  * If photos show detached attachment(s) / implement(s), classify EXACTLY by structure:
+    - Horizontal rotating shaft with L/J-shaped blades inside a curved metal hood -> "Rotavator" (note Gear Drive / Chain Drive / Side Shift / brand like SV or Shaktiman if visible).
+    - Coil springs mounted above curved tines/shanks -> "Spring Cultivator" (count ALL visible tines across front + back rails: 5, 7, 9, 11, or 13 Tyne!).
+    - Rigid triangular arrow/duck-foot shares WITHOUT coil springs -> "Kalappai" (count ALL visible tines: 3, 5, 7, or 9 Tyne!).
+    - Towable flatbed/tipping box with wheels -> "Trailer" (note hydraulic tipping if piston visible).
+    - Curved concave steel discs -> "Disc Plough" or "Disc Harrow".
+    - VERY IMPORTANT: If 2 or 3 uploaded photos show DIFFERENT distinct implements (e.g. photo 0 = 3-Tyne Kalappai, photo 1 = SV Gear Drive Rotavator, photo 2 = 9-Tyne Spring Cultivator), populate `detected_items` with ONE entry per distinct implement using its matching `image_index` (0, 1, or 2) and `default_count: 1`!
+  * Ignore workshop/maker decals like "SRI VELA ENGINEERING WORKS" or "SREE VELA TRAINING" when deciding vehicle_type — painted words like "TRAINING" NEVER mean Train/Rail! Put maker name cleanly in `asset_description_hint` only.
   * ONLY if ALL uploaded photos are purely close-up dashboard gauges, set meter_type="hour_meter"/"odometer"/"fuel_gauge".
 - MIXED TRACTOR CLUSTERS (Swaraj / Mahindra / Veethree / Digital LCD):
-  * Extract the TOTAL cumulative engine hours (`HOURS` or hourglass icon), NEVER confuse `RPM 1470` or `TRIP 419.3` / `TRIP 108.2` or `12V` battery needle with total engine hours!
-- INDIAN REGISTRATION PLATES & FUEL CONFIRMATION:
-  * Combine split lines (`IND` `TN36B` `T9246` -> `"TN36BT9246"`, `TN 36 AT 4609` -> `"TN36AT4609"`). If bumper blocks state letters (only `36 AP 4375`), return `"36AP4375"` and add a warning asking user to verify state letters. Do NOT confuse workshop contact numbers like `098427 21444` painted on implements with a vehicle registration plate!
+  * Extract the TOTAL cumulative engine hours (`HOURS` or hourglass icon — usually the BOTTOM largest LCD number, e.g. `1732.5` or `9110.5`), NEVER confuse `RPM 1470`, `TRIP A/B` (`419.3`, `108.2`), fuel needle %, or `12V` battery needle with total engine hours!
+- INDIAN REGISTRATION PLATES, BUMPERS & FUEL CONFIRMATION:
+  * Combine split lines (`IND` `TN36B` `T9246` -> `"TN36BT9246"`, `TN 36 AT 4609` -> `"TN36AT4609"`). If bumper blocks state letters (only `36 AP 4375`), return `"36AP4375"` and add a warning asking user to verify state letters.
+  * NEVER confuse workshop contact numbers (e.g. `098427 21444`, `9842721444`) painted on implements with a registration plate, and NEVER put Tamil/Hindi decorative bumper slogans (like "விவசாயம்") into `brand_hint`, `model_hint`, or `vehicle_hint` (mention them in `detected_text` / `asset_description_hint` only).
   * Carefully inspect PLATE BACKGROUND COLOR & BADGES: Green number plate -> `plate_color="green"` and `fuel_type_hint="Electric"` (EV)! Yellow plate -> `plate_color="yellow"` (Commercial Transport). Black plate -> `plate_color="black"` (Rental). White plate -> `plate_color="white"`. If BOTH Petrol + CNG/LPG/EV decals or bi-fuel badges exist, return joined fuel like `"Petrol + CNG"` or `"Petrol + Electric"`.
 - If unreadable or uncertain, return lower confidence (<0.5) and null fields; never invent readings."""
 
@@ -496,39 +504,63 @@ async def extract_meter_or_document(
 
     catalog_candidates: list[str] = []
     catalog_with_veh_candidates: list[str] = []
+    catalog_verified_by_ai = False
+    image_selection_summary: str | None = None
+    rich_detail_hint = desc_check.sanitized_text or title_check.sanitized_text or None
+    detected_color_hint = extract_color_hint(f"{desc_check.sanitized_text or ''} {det_check.sanitized_text or ''}")
     if settings.enable_internet_catalog_images and (
         meter_type in {"vehicle", "implement"}
         or detected_kind in {"vehicle", "implement"}
         or req.expected_kind.lower() in {"vehicle", "implement"}
     ):
         if is_implement_scan:
-            catalog_candidates, catalog_with_veh_candidates = await asyncio.gather(
-                search_catalog_images(
+            no_veh_sel, with_veh_sel = await asyncio.gather(
+                select_best_catalog_images(
                     asset_kind="implement",
                     implement_category=icat_check.sanitized_text or None,
                     implement_name=inam_check.sanitized_text or None,
-                    detail_hint=desc_check.sanitized_text or None,
+                    detail_hint=rich_detail_hint,
+                    color_hint=detected_color_hint,
                     photo_mode="without_vehicle",
                     limit=4,
+                    pool_limit=8,
+                    registry=registry,
+                    verify_with_ai=True,
                 ),
-                search_catalog_images(
+                select_best_catalog_images(
                     asset_kind="implement",
                     implement_category=icat_check.sanitized_text or None,
                     implement_name=inam_check.sanitized_text or None,
-                    detail_hint=desc_check.sanitized_text or None,
+                    detail_hint=rich_detail_hint,
+                    color_hint=detected_color_hint,
                     photo_mode="with_vehicle",
                     limit=4,
+                    pool_limit=8,
+                    registry=None,
+                    verify_with_ai=False,
                 ),
             )
+            catalog_candidates = no_veh_sel.urls
+            catalog_with_veh_candidates = with_veh_sel.urls
+            catalog_verified_by_ai = bool(no_veh_sel.verified_by_ai)
+            image_selection_summary = no_veh_sel.selection_summary
         else:
-            catalog_candidates = await search_catalog_images(
+            veh_sel = await select_best_catalog_images(
                 asset_kind="vehicle",
                 brand_name=brd_check.sanitized_text or None,
                 model_name=mod_check.sanitized_text or None,
                 vehicle_type_name=vtyp_check.sanitized_text or None,
                 vehicle_category_name=vcat_check.sanitized_text or None,
+                detail_hint=rich_detail_hint,
+                color_hint=detected_color_hint,
                 limit=4,
+                pool_limit=8,
+                registry=registry,
+                verify_with_ai=True,
             )
+            catalog_candidates = veh_sel.urls
+            catalog_verified_by_ai = bool(veh_sel.verified_by_ai)
+            image_selection_summary = veh_sel.selection_summary
 
         # Fetch both standalone (without vehicle) & with-vehicle catalog photos per distinct implement card
         if detected_items:
@@ -542,25 +574,34 @@ async def extract_meter_or_document(
                     ):
                         cat_cache[cache_key] = (list(catalog_candidates), list(catalog_with_veh_candidates))
                     else:
-                        no_veh, with_veh = await asyncio.gather(
-                            search_catalog_images(
+                        item_color = extract_color_hint(f"{item.description or ''} {item.implement_name or ''}")
+                        no_veh_it, with_veh_it = await asyncio.gather(
+                            select_best_catalog_images(
                                 asset_kind="implement",
                                 implement_category=item.implement_category,
                                 implement_name=item.implement_name,
-                                detail_hint=item.description or desc_check.sanitized_text or None,
+                                detail_hint=item.description or rich_detail_hint,
+                                color_hint=item_color,
                                 photo_mode="without_vehicle",
                                 limit=4,
+                                pool_limit=8,
+                                registry=registry,
+                                verify_with_ai=True,
                             ),
-                            search_catalog_images(
+                            select_best_catalog_images(
                                 asset_kind="implement",
                                 implement_category=item.implement_category,
                                 implement_name=item.implement_name,
-                                detail_hint=item.description or desc_check.sanitized_text or None,
+                                detail_hint=item.description or rich_detail_hint,
+                                color_hint=item_color,
                                 photo_mode="with_vehicle",
                                 limit=4,
+                                pool_limit=8,
+                                registry=None,
+                                verify_with_ai=False,
                             ),
                         )
-                        cat_cache[cache_key] = (no_veh, with_veh)
+                        cat_cache[cache_key] = (no_veh_it.urls, with_veh_it.urls)
                 standalone_cands, with_veh_cands = cat_cache[cache_key]
                 item.catalog_image_candidates = standalone_cands
                 item.catalog_with_vehicle_candidates = with_veh_cands
@@ -610,6 +651,8 @@ async def extract_meter_or_document(
         catalog_image_url=catalog_candidates[0] if catalog_candidates else None,
         catalog_image_candidates=catalog_candidates,
         catalog_with_vehicle_candidates=catalog_with_veh_candidates,
+        catalog_verified_by_ai=catalog_verified_by_ai,
+        image_selection_summary=image_selection_summary,
         detected_items=detected_items,
         bill_amount=bill_amount,
         subtotal_amount=subtotal_amount,

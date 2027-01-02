@@ -224,6 +224,7 @@ class ProviderRegistry:
         mime_type: str,
         image_base64: str,
         images: list[tuple[str, str]] | None = None,
+        accept_any_json: bool = False,
     ) -> tuple[dict[str, Any], AiUsageMetrics, str | None]:
         candidates = self._build_candidates(
             preferred_provider,
@@ -271,7 +272,7 @@ class ProviderRegistry:
                         f"{primary.display_name} was unavailable ({summarize_provider_error(failures[0])}); "
                         f"extracted using {provider.display_name} ({provider.model_name})."
                     )
-                if _is_weak_vision_result(parsed) and idx + 1 < len(candidates):
+                if not accept_any_json and _is_weak_vision_result(parsed) and idx + 1 < len(candidates):
                     if best_partial is None:
                         best_partial = (parsed, usage, notice)
                     failures.append(f"{provider.display_name}: incomplete extraction")
